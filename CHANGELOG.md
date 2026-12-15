@@ -1,5 +1,11 @@
 # CHANGELOG · dsh-shore
 
+## 0.12.1 — 2026-12-15
+
+- README 补「安装」小节（`dsh plugin --profile desktop add dsh-shore@latest`、默认监听地址说明、可选外部程序）；npm 页文档链接改为 GitHub 绝对链接。
+- `package.json` `files` 补根 `icon.svg`（`exports["./icon"]` 在 npm 安装后可用）；版本 0.12.1（0.12.0 已发布但 README/打包清单略旧且 npm 不允许覆盖，故以 0.12.1 为最终版）。
+- 未改代码行为；`node --test` 191 pass / 0 fail；资源版本仍 `20261215-3000`。
+
 ## 0.12.0 — 2026-12-15
 
 公开发布版：去个人化 + 跨平台兼容 + 打包卫生（不改功能行为）。

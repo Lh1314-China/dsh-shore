@@ -1,6 +1,6 @@
 {
   "name": "dsh-shore",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "type": "module",
   "description": "dsh-shore · 随身岸 2.0：DSH 手机 H5 控制台（设备令牌配对、权限档位、集中来源栅栏、多通道回退、SSE 实时刷新、分页历史、发图/缩略图、审批提问、离线队列、只读文件页、PWA 与 E2EE）。",
   "main": "./index.js",

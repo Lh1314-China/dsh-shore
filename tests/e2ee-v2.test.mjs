@@ -407,7 +407,7 @@ test('客户端源码接线：E2EE 附件 / SSE / 版本 / CSP blob', () => {
   const httpSrc = fs.readFileSync(path.join(ROOT, 'src', 'http.js'), 'utf8');
   assert.match(httpSrc, /img-src 'self' blob: data:/);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.12.0');
+  assert.equal(pkg.version, '0.12.1');
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
   assert.match(changelog, /## 0\.12\.0 — 2026-12-15/);
   assert.match(changelog, /## 0\.11\.1 — 2026-12-15/);

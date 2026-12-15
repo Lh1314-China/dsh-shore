@@ -216,7 +216,7 @@ test('createSession：newSessionCwd 为空时不传 cwd；有值时传 cwd', asy
   assert.deepEqual(calls[1], { cwd: '/work/demo' });
 });
 
-test('公开配置与包元数据：去个人化、版本 0.12.0、files 不含 tests/docs/scripts/bin', () => {
+test('公开配置与包元数据：去个人化、版本 0.12.1、files 不含 tests/docs/scripts/bin', () => {
   const yml = fs.readFileSync(path.join(ROOT_NORM, 'cordis.patch.yml'), 'utf8');
   assert.match(yml, /newSessionCwd: ''/);
   assert.match(yml, /workspaceRoots: \[\]/);
@@ -226,7 +226,7 @@ test('公开配置与包元数据：去个人化、版本 0.12.0、files 不含 
   assert.equal(yml.includes('Program Files'), false);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_NORM, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.12.0');
+  assert.equal(pkg.version, '0.12.1');
   assert.equal(Object.prototype.hasOwnProperty.call(pkg, 'private'), false);
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'https://github.com/Lh1314-China/dsh-shore.git');
