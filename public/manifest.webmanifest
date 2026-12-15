@@ -1,0 +1,59 @@
+{
+  "name": "随身岸",
+  "short_name": "随身岸",
+  "description": "把 DSH 的会话装进手机：发消息、看图、审批、收通知",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1a2a",
+  "theme_color": "#0b1a2a",
+  "icons": [
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "会话",
+      "short_name": "会话",
+      "description": "打开会话列表",
+      "url": "./#/",
+      "icons": [
+        {
+          "src": "./icon-512.png",
+          "sizes": "512x512",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "文件",
+      "short_name": "文件",
+      "description": "浏览工作区文件（只读）",
+      "url": "./#/files",
+      "icons": [
+        {
+          "src": "./icon-512.png",
+          "sizes": "512x512",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

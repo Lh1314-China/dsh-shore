@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Mobile console",
+    "description": "Put DSH sessions on your phone: a standalone mobile H5 console to browse sessions, read transcripts, send messages, and stop generation; enter through a one-time pairing link over an on-demand tunnel."
+  }
+}
