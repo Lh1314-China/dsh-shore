@@ -4,7 +4,7 @@
  *   数据永远走网络（no-store）；离线时只回退到上次缓存的壳页面/静态资源。
  */
 // 缓存名必须与 index.html / app.js 的 `?v=` 资源版本号保持一致（发版时一起改，测试 pwa-c1 有一致性断言）。
-const SHELL_CACHE = 'shore-shell-20261215-3000';
+const SHELL_CACHE = 'shore-shell-20261217-1600';
 const SHELL_PATHS = [
   '/',
   '/index.html',

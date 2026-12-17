@@ -56,6 +56,7 @@ export function createEventsHub({
       res,
       timer: null,
       lifeTimer: null,
+      deviceId: String(opts.deviceId ?? ''),
       e2eKey: opts.e2eKey || null,
       e2eAad: opts.e2eAad || '',
       cleanup: null,
@@ -117,6 +118,48 @@ export function createEventsHub({
     }
   }
 
+  // 0.13.0 Phase F：逐 token 文本流帧 `event: stream`。
+  // 普通客户端收到明文 JSON payload；E2EE 客户端收到与 change 帧相同的 { e2e: 'v1:...' } 信封
+  // （AAD 仍是客户端订阅时的 e2eAad，即 'GET /api/events'）。不修改 seq/状态。
+  function broadcastStream(sessionId, payload) {
+    if (clients.size === 0) return;
+    const obj = payload && typeof payload === 'object'
+      ? { ...payload }
+      : { sessionId: String(sessionId ?? ''), kind: 'text', text: String(payload ?? '') };
+    if (obj.sessionId === undefined || obj.sessionId === null) obj.sessionId = String(sessionId ?? '');
+    let plain = '';
+    try { plain = JSON.stringify(obj); } catch { return; }
+    for (const c of [...clients]) {
+      if (c.e2eKey) {
+        let frame;
+        try {
+          frame = JSON.stringify({ e2e: encryptJson(obj, c.e2eKey, c.e2eAad) });
+        } catch (err) {
+          log.warn?.(`SSE e2e 加密失败（stream）：${String(err?.message ?? err)}`);
+          continue;
+        }
+        send(c.res, `event: stream\ndata: ${frame}\n\n`);
+      } else {
+        send(c.res, `event: stream\ndata: ${plain}\n\n`);
+      }
+    }
+  }
+
+  // 0.13.5 发布前审计 P0-1：设备吊销 / 权限变更 / 登出 / e2ee_off 后，
+  // 立即关掉该设备已建立的 SSE 连接（明文连接收到 event: close 后 end；E2EE 连接不发明文 close，直接 end）。
+  // 重复调用安全（已关掉的连接已不在 clients 里）。
+  function closeDevice(deviceId, reason = 'device_changed') {
+    const id = String(deviceId ?? '');
+    if (!id) return 0;
+    let closed = 0;
+    for (const c of [...clients]) {
+      if (c.deviceId !== id) continue;
+      closed += 1;
+      endClient(c, reason);
+    }
+    return closed;
+  }
+
   function closeAll() {
     for (const c of [...clients]) {
       try {
@@ -129,5 +172,5 @@ export function createEventsHub({
     clients.clear();
   }
 
-  return { subscribe, broadcast, closeAll, count: () => clients.size };
+  return { subscribe, broadcast, broadcastStream, closeDevice, closeAll, count: () => clients.size };
 }

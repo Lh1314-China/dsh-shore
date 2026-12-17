@@ -150,7 +150,7 @@ test('orderLinkUrls：primaryUrls 最前、其余通道随后、去重；tunnel 
   const pub = 'https://your-host.example/?code=x';
   const ts = 'http://100.80.1.2:8795/?code=x';
   const tun = 'https://abc.serveousercontent.com/?code=x';
-  const lan = 'http://192.0.2.5:8795/?code=x';
+  const lan = 'http://192.168.1.5:8795/?code=x';
   const auto = orderLinkUrls({
     prefer: 'auto',
     primaryUrls: [pub],

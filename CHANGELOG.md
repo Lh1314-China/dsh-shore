@@ -1,5 +1,41 @@
 # CHANGELOG · dsh-shore
 
+## 0.13.5 — 2026-12-17
+
+发布前独立只读复审修复 + 0.13.x 功能收口（真实发布版）。
+
+- **逐 token 文本流**：订阅宿主实时事件 `agent/assistant-stream`（start/chunk/end，按 attemptId 关联 turn/step），只转发可见正文 `text-delta`（reasoning / tool-call 不转发）；服务端 50ms 合并、单帧 ≤8192 字节；手机端 26ms 打字机逐字揭示（约 77 字/秒，长文本自动加速），最终消息到达后等揭示追上再交棒；E2EE 下 `event: stream` 走同一加密信封。
+- **会话列表**：默认分区/顺序与 DSH 一致——按 Workspace 注册顺序分组、未分组最后；置顶分区在前，其余按最近用户提示词时间（`updatedAt`）降序、同时间按 id 升序；空白/已归档/子代理会话隐藏；新会话按 `newSessionCwd` 匹配 Workspace 归属。手机本地置顶（沿用 `shore_favs`）与本地排序（`shore_session_order_v1`，排序模式 ↑/↓ 仅同分区内移动；恢复默认只清手机本地）。
+- **工作区文件**：full 权限上传、重命名、删除（目录只删空目录；`.git` 受保护）；>256KB 走分片上传（客户端起始 64KB，失败自动减半至 16KB 重试，连续成功 3 片后翻倍至最高 256KB；每片失败查 `/api/files/upload/status` 校准，最多 6 次尝试；服务端单请求上限 2MB、总大小默认上限 64MB，可配 4MB..512MB）；≤256KB 走直传；大文件下载（>4MB）按 2MB 分片读取；上传会话按设备绑定与配额、10 分钟孤儿临时文件清理、finish 重新校验父目录。
+- **多主机切换（轻量版）**：列表页「主机」入口管理多台随身岸地址，一键切换；只传主机列表，不传凭据、不跨源调用；每台首次各自配对，cookie/E2EE/本地置顶与排序各自保存。
+- **发布前只读复审修复**：
+  - 设备吊销、登出、权限变更、E2EE 切换后立即断开该设备已建立的 SSE 连接（旧连接不再收到 `event: stream` / `event: change`）。
+  - Web Push 订阅绑定设备：吊销/登出/E2EE 切换时清理该设备订阅；退订只能删自己的订阅（旧记录按 endpoint 兼容）。
+  - 跨平台 `nodeBin` 自动探测（配置 → `process.execPath`（仅 node/node.exe）→ 环境变量 → PATH → 平台常见路径 → `node` 兜底），不再写死 Windows 路径；ssh 路径不再写死盘符；运行时默认 `nodeBin` / `newSessionCwd` 为空。
+  - E2EE 解密失败（`E2EE_BAD`）返回带 `x-shore-e2ee-error: bad` 的明文 400 控制响应，客户端归类为 `e2ee_bad` 并提示口令/请求错误，不再误报「可能被中间人降级」。
+  - 空 `workspaceRoots` + 空 `newSessionCwd` 时文件根为空（不静默回退 home 或默认 workspace）；读路径与写路径统一拒绝 `:`、控制字符与 Windows 保留名；上传临时文件 0600、按设备配额、shutdown 清理。
+- **版本/资源**：`?v=` 与 SW 缓存名统一 **`20261217-1600`**（`shore-shell-20261217-1600`）；测试 266 项：264 pass / 0 fail / 2 skip（Windows 无创建 symlink 权限的环境 skip）。
+
+## 0.13.4 — 2026-12-16
+
+- 分片上传增加 `POST /api/files/upload/status`（owner 绑定、返回 received/nextIndex）；每片失败先查状态再重试，最多 4 次尝试（后续 0.13.5 改为自适应分片最多 6 次）；10 分钟孤儿 `.part` 清理；分片初始 512KB（0.13.5 改为 64KB 起始 + 自适应）；≤4MB 直传网络类失败重试 1 次。
+
+## 0.13.3 — 2026-12-16
+
+- 新增 `POST /api/files/rename`、`POST /api/files/delete`（full 权限、路径安全、`.git` 不受后续版本保护在 0.13.5 补齐）；分片上传/下载（默认总上限 64MB）；多主机切换轻量版（`#/hosts`）；版本/资源 `20261216-1100`。
+
+## 0.13.2 — 2026-12-16
+
+- 会话列表默认与 DSH 同分区（Workspace）同顺序（置顶在前、updatedAt 降序）；隐藏空白/归档/子代理；新建会话按 cwd 归属 Workspace；手机本地置顶（原收藏键迁移）与本地排序；版本/资源 `20261216-1000`。
+
+## 0.13.1 — 2026-12-16
+
+- 逐 token 流源修正为 `agent/assistant-stream`；手机端加 26ms 打字机节流，最终消息到达后等待显示追上再交棒；版本/资源 `20261216-0900`。
+
+## 0.13.0 — 2026-12-16
+
+- 新增逐 token 文本流（SSE `event: stream`）与 full 权限文件上传（`POST /api/files/upload`）；版本/资源 `20261216-0130`。
+
 ## 0.12.1 — 2026-12-15
 
 - README 补「安装」小节（`dsh plugin --profile desktop add dsh-shore@latest`、默认监听地址说明、可选外部程序）；npm 页文档链接改为 GitHub 绝对链接。
@@ -12,16 +48,16 @@
 
 - **去个人化**：README / CHANGELOG / docs / 配置注释 / UI 文案 / 推送标题全部改为中性词（`助手` / `用户` / `随身岸`）；`docs/CONNECT.md` 重写为通用部署指南（占位域名/子域/内网 IP，无个人账号/邮箱/实测记录）；`cordis.patch.yml` 默认 `newSessionCwd: ''`、`workspaceRoots: []`、`nodeBin: ''`、`debug: false`；测试示例域名/IP 改为通用占位（`your-host.example`、RFC 5737 `192.0.2.x`）。`scripts/soak.mjs` 默认 `--base` 改为 `http://127.0.0.1:8794`。
 - **跨平台兼容**：
-  - `src/channels.js` 新增纯函数 `findNodeBin()`（`cfg.nodeBin` → `DSH_SHORE_NODE_BIN`/`NODE_BIN` → 当前 `process.execPath`（仅 node）→ PATH → 平台常见安装路径：Windows `%ProgramFiles%\nodejs\node.exe` / `%LOCALAPPDATA%\Programs\nodejs\node.exe`、macOS `/opt/homebrew/bin/node` / `/usr/local/bin/node`、Linux `/usr/bin/node` / `/usr/local/bin/node`）；全部找不到返回 `''` 并记日志跳过局域网反代。`index.js` 默认 `nodeBin: ''`，删除写死路径。
-  - `findTunnelBin()`：`tunnelBin` 留空时按 `pluginDir/bin/cloudflared(.exe)` → PATH 中 `cloudflared`/`cloudflared.exe` 查找；都无则 quick 隧道返回 `missing-bin` 并提示安装或配置 `tunnelBin`。Windows SSH 路径改为由 `%SystemRoot%` 拼接，不再写死盘符。
+  - `src/channels.js` 新增纯函数 `resolveNodeBin()`（`cfg.nodeBin` → `DSH_SHORE_NODE_BIN`/`NODE_BIN` → 当前 `process.execPath`（仅 node）→ PATH → 平台常见安装路径：Windows `%ProgramFiles%\nodejs\node.exe` / `%LOCALAPPDATA%\Programs\nodejs\node.exe`、macOS `/opt/homebrew/bin/node` / `/usr/local/bin/node`、Linux `/usr/bin/node` / `/usr/local/bin/node`）；全部找不到返回 `''` 并记日志跳过局域网反代。`index.js` 默认 `nodeBin: ''`，删除写死路径。
+  - `findTunnelBin()`（后续 0.13.5 托管给 `resolveNodeBin`）：`tunnelBin` 留空时按 `pluginDir/bin/cloudflared(.exe)` → PATH 中 `cloudflared`/`cloudflared.exe` 查找；都无则 quick 隧道返回 `missing-bin` 并提示安装或配置 `tunnelBin`。Windows SSH 路径改为由 `%SystemRoot%` 拼接，不再写死盘符。
   - `killPidForPlatform()`：Windows `taskkill /PID /T /F`；非 Windows `process.kill(pid, sig)`；`server/lan-proxy.js` 不直接调用 `taskkill`。`server/tunnel.js`、`ssh-tunnel.js`、`serveo-tunnel.js` 支持注入 `platform`，非 Windows 走 `child.kill('SIGTERM')`。
-  - README 新增「兼容性」小节（Node ≥22、三平台、可选外部程序、数据目录、如何回退）；`docs/CONNECT.md` 标注 `ssh`/`cloudflared` 外部依赖。
-  - 测试：新增 `tests/cross-platform.test.mjs`（node/cloudflared 探测、cfg/env/PATH 优先级、Windows/mac/Linux 路径、全空返回 `''`、跨平台 kill 分支、隧道非 Windows 不调 `taskkill`、`createSession` 空 cwd 不传、公开配置与包元数据）。
+  - README 补充兼容性说明（Node ≥22、三平台、可选外部程序；数据目录/回退见发布说明）；`docs/CONNECT.md` 标注 `ssh`/`cloudflared` 外部依赖。
+  - 测试：新增 `tests/cross-platform.test.mjs`（`resolveNodeBin` 的 cfg/env/PATH/平台路径优先级与源码默认值；0.13.5 继续扩充跨平台断言）。
 - **打包卫生与元数据**：`package.json` → `0.12.0`，删除 `"private": true`，`description` 通用化，新增 `author` / `repository` / `homepage` / `bugs`（`Lh1314-China/dsh-shore`），扩展 `keywords`，保留 `license: MIT` 与 `files` 白名单（不含 `tests/`、`docs/`、`scripts/`、`bin/`）。
 - **版本/资源**：`public/index.html` 与 `public/app.js` 资源 `?v=20261215-3000`；`public/sw.js` 缓存名 `shore-shell-20261215-3000`；`tests/pwa-c1.test.mjs` 同步断言；`tests/e2ee-v2.test.mjs` 版本断言 0.12.0 与 CHANGELOG 0.12.0。
-- **测试**：全量 `node --test` **191 pass / 0 fail**（原有 181 条保留，新增 `tests/cross-platform.test.mjs` 10 条跨平台/卫生用例）。
+- **测试**（当时）：全量 `node --test` **191 pass / 0 fail**（原有 181 条保留，新增 `tests/cross-platform.test.mjs` 跨平台/卫生用例）。
 
-## 0.11.1 — 2026-12-15（Phase E2：修砚 0.11.0 复审 P2-1 + P3-1~7 + 文档）
+## 0.11.1 — 2026-12-15（Phase E2：修复独立复审 0.11.0 复审 P2-1 + P3-1~7 + 文档）
 
 - **P2-1 SSE `event: close` 明文控制帧导致 E2EE 客户端误报降级（发版前必做）**：
   - 服务端 `src/events.js`：新增 `endClient(client, reason)`；满员驱逐（`reason=evicted`）与寿命到期（`reason=lifetime`）时，**对带 `e2eKey` 的连接不发明文 `event: close\ndata: {}\n\n`**，直接 `cleanup()`/`res.end()`（日志可打 reason）；明文连接保持发 `event: close` 兼容旧客户端。`cleanup(reason)` 记录 `cleanupReason`。
@@ -52,7 +88,7 @@
   - RFC8291 官方测试向量：**未做（无可靠向量）**（不确定 RFC 8291 Appendix A 精确字节，不编造）；现有 UA 侧反向解密测试保留。
 - **版本/收尾**：`package.json` → 0.11.0；`tests` 159 → **173 pass / 0 fail**（新增 `tests/p2-push.test.mjs`、`tests/p2-http.test.mjs` 及 events/live/files/pwa/notify-triggers 补充）。
 
-## 0.10.1 — 2026-12-15（Phase D2：修砚复审 P1-F + 新 P2 + 测试空断言 + 文档）
+## 0.10.1 — 2026-12-15（Phase D2：修复独立复审复审 P1-F + 新 P2 + 测试空断言 + 文档）
 
 - **P1-F 客户端 401/409 不再被降级判定吃掉**：
   - `public/ui-logic.js`：`classifyE2eResponse` 改为「有 `x-shore-e2e: 1` 头 → `decrypt`；无头 401 → `unauthorized`；无头 409 → `conflict_plain`；无头 426 → `e2ee_required`；其它缺头 → `downgrade`」。新增纯函数 `decideApiResponse({e2eOn,status,hasE2eHeader,bodyError})`：409 仅 `bodyError === 'e2ee_not_active'` 才放行，其它 409/无 error 一律降级失败。
@@ -67,7 +103,7 @@
 - **文档/命令**：README/package.json 测试命令改为 `node --test`（兼容 Node 22/26）；`docs/E2EE.md` 威胁模型删除「防证书替换」过度承诺（诚实说明静态壳/app.js 无 SRI/pinning，主动 MITM 可替换前端脚本拿到 localStorage key），并写明 401/409 是允许但不使用的明文控制响应；README 写明 8795 被非自家占用时不重试、`lanProxyError` 可见（当前无重试入口，需重载/排查）。
 - **版本/资源**：`package.json` 0.10.1；`public/index.html` 与 `public/app.js` 静态资源 `?v=20261215-2600`。
 
-## 0.10.0 — 2026-12-15（Phase D：修砚审 P0-1 + P1-1~P1-6）
+## 0.10.0 — 2026-12-15（Phase D：修复独立复审 P0-1 + P1-1~P1-6）
 
 - **P0-1 `POST /api/e2ee/disable` 需要口令证明（HMAC）**：
   - `src/e2ee.js` 新增 `e2eeDisableProof(keyStr)` = `HMAC-SHA256(key, 'shore-e2ee-disable-v1')` base64url（与激活 proof 同编码）；`src/auth.js` 新增 `e2eeDisableWithProof(id, proof)`，`timingSafeEqual` 校验，缺/错 proof 不关闭；设备未启用 E2EE（`e2eKey` 空）时幂等返回 `{ok:true,disabled:false}`。
@@ -233,9 +269,9 @@
 
 ## 0.3.0 — 2026-12-15
 
-砚审修复批 + 体验/性能/安全收口（只影响手机插件，DSH 本体不变）。
+独立复审修复批 + 体验/性能/安全收口（只影响手机插件，DSH 本体不变）。
 
-### 修复（砚审 P0/P1）
+### 修复（独立复审 P0/P1）
 - **P0-1** `server/lan-proxy.js` 不再改写 Host：从 8795 反代打开的页面，带 Origin 的 POST（发送/审批/退出/新建/队列/配对）不再被 Origin 栅栏 403。
 - **P1-1** SWR 丢更新：重建期间的 `invalidateDetail` 会记 `dirty`，重建完成后自动补建一次并再推 `detail`；旧快照不会写进新缓存条目。
 - **P1-2** `readSession` 加 30s 超时 + `withTimeout` 兜底（`cfg.detailReadTimeoutMs` 可调），超时复位 `building`，不会永久卡死。

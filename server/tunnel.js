@@ -59,7 +59,6 @@ export function createTunnel({
   binPath = '', targetPort = 8792, log = () => {}, onExit = () => {},
   spawnImpl = spawn, setTimer = setTimeout, clearTimer = clearTimeout,
   startTimeoutMs = START_TIMEOUT_MS, proxyFactory = startIpv4Proxy,
-  platform = process.platform,
 } = {}) {
   let child = null
   let url = ''
@@ -84,7 +83,7 @@ export function createTunnel({
   function killChild() {
     if (child) {
       try {
-        if (platform === 'win32') {
+        if (process.platform === 'win32') {
           spawnImpl('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
         } else {
           child.kill('SIGTERM')
@@ -97,7 +96,7 @@ export function createTunnel({
   }
 
   async function start() {
-    if (!binPath) return Promise.resolve({ ok: false, reason: 'missing-bin', message: '没找到 cloudflared（请安装并加入 PATH，或配置 tunnelBin）' })
+    if (!binPath) return Promise.resolve({ ok: false, reason: 'missing-bin', message: '没配置 cloudflared 路径' })
     if (!existsSync(binPath)) return Promise.resolve({ ok: false, reason: 'bin-not-found', message: `找不到 ${binPath}` })
     if (isRunning()) {
       return Promise.resolve(url

@@ -18,7 +18,6 @@ export function extractServeoUrl(text) {
 export function createServeoTunnel({
   sshBin = 'ssh', port = 8794, remoteHost = 'serveo.net', sshKey = '', subdomain = '', log = () => {}, onExit = () => {},
   spawnImpl = spawn, setTimer = setTimeout, clearTimer = clearTimeout, startTimeoutMs = START_TIMEOUT_MS,
-  platform = process.platform,
 } = {}) {
   let child = null
   let url = ''
@@ -42,7 +41,7 @@ export function createServeoTunnel({
   function killChild() {
     if (!child) return
     try {
-      if (platform === 'win32') {
+      if (process.platform === 'win32') {
         spawnImpl('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
       } else {
         child.kill('SIGTERM')

@@ -1,4 +1,4 @@
-// 2026-12-15 砚审修复批的回归测试：SWR 丢更新、readSession 超时、分页、附件读取、发图校验、回显去重
+// 2026-12-15 独立复审修复批的回归测试：SWR 丢更新、readSession 超时、分页、附件读取、发图校验、回显去重
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,7 +28,7 @@ function toolEv(seq) {
   return { seq, type: 'tool/call', data: { name: 'pwsh', arguments: '{}' } };
 }
 function snap(events) {
-  return { events, session: { cwd: '/work/demo' } };
+  return { events, session: { cwd: 'C:/work' } };
 }
 function deferred() {
   let resolve;
@@ -602,7 +602,7 @@ test('P1-6 XFF：loopback 只信最近一跳（最后一段）；非 loopback �
   assert.equal(pickClientIp('127.0.0.1', ' , '), '127.0.0.1');
   // 非 loopback 来源完全忽略客户端自带的 XFF
   assert.equal(pickClientIp('203.0.113.9', '1.2.3.4, 5.6.7.8'), '203.0.113.9');
-  assert.equal(pickClientIp('192.0.2.20', '1.2.3.4'), '192.0.2.20');
+  assert.equal(pickClientIp('192.168.1.20', '1.2.3.4'), '192.168.1.20');
   // 长度截断
   assert.equal(pickClientIp('127.0.0.1', 'a'.repeat(200)).length, 64);
 });

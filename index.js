@@ -21,6 +21,7 @@ import { createSessionsApi, isSubagentSession } from './src/sessions.js';
 import { createChannels, choosePrimaryUrls, orderLinkUrls } from './src/channels.js';
 import { createInteractions } from './src/interactions.js';
 import { createEventsHub } from './src/events.js';
+import { createStreamRelay } from './src/stream.js';
 import { writePairQr } from './src/qr.js';
 import { createHttpHandler } from './src/http.js';
 import { createAttachmentReader } from './src/attachments.js';
@@ -58,6 +59,7 @@ export function apply(ctx, rawConfig = {}) {
     autoStartTunnel: false,
     newSessionCwd: '',
     workspaceRoots: [],
+    // 0.13.5 发布前审计 P1-2：留空 = 自动探测（cfg.nodeBin 优先，其次 process.execPath / 环境变量 / PATH / 平台常见路径）
     nodeBin: '',
     debug: false,
     dataDir: '',
@@ -70,6 +72,8 @@ export function apply(ctx, rawConfig = {}) {
     pushAllowedHosts: [],
     sseMaxLifetimeSec: 1800,
     filesMaxBytes: 4 * 1024 * 1024,
+    // 0.13.3 Phase H：分片上传总大小上限（默认 64MB，夹在 4MB..512MB）
+    filesMaxUploadBytes: 64 * 1024 * 1024,
     ...rawConfig,
   };
   const logger = ctx.logger ?? console;
@@ -80,7 +84,6 @@ export function apply(ctx, rawConfig = {}) {
   const store = createStore({ dataDir, log });
   const codeTtlMs = Math.max(1, Number(cfg.codeTtlMinutes) || 10) * 60 * 1000;
   const deviceDays = Math.max(1, Number(cfg.deviceDays) || 30);
-  const auth = createAuth({ store, log, codeTtlMs, deviceDays });
 
   // ── 手机上的实时信号（SSE）：会话事件 / 待办变化 → 推一个「刷新」信号 ──
   const sseLifetimeSec = Number(cfg.sseMaxLifetimeSec);
@@ -89,9 +92,25 @@ export function apply(ctx, rawConfig = {}) {
     maxLifetimeMs: Number.isFinite(sseLifetimeSec) && sseLifetimeSec > 0 ? sseLifetimeSec * 1000 : 0,
   });
 
+  // 0.13.0 Phase F：逐 token 文本流（只转发 assistant 的 text-delta，经 SSE `event: stream` 发出）
+  const streamRelay = createStreamRelay({ events, log });
+
   // ── 通知：Web Push（RFC8291 正文）+ Bark / Telegram 备用通道（index.js 统一走 notifier）──
   const push = createPushService({ dataDir, log, pushAllowedHosts: cfg.pushAllowedHosts });
   const notifier = createNotifier({ cfg, log, fetchImpl: globalThis.fetch, push });
+
+  // 0.13.5 发布前审计 P0-1 / P1-1：设备被吊销 / 权限变更 / 登出 / e2ee 变更时，
+  // 统一在这里关掉该设备已建立的 SSE 并清理其 Web Push 订阅。
+  const auth = createAuth({
+    store,
+    log,
+    codeTtlMs,
+    deviceDays,
+    onDeviceInvalidated: (deviceId, reason) => {
+      try { events.closeDevice?.(deviceId, reason || 'device_changed'); } catch { /* ignore */ }
+      try { push.removeByDevice?.(deviceId); } catch { /* ignore */ }
+    },
+  });
   let lastPendingIds = new Set();
   function pendingBodyText(approvals, questions) {
     const parts = [];
@@ -185,7 +204,11 @@ export function apply(ctx, rawConfig = {}) {
     : [];
   const fallbackCwd = typeof cfg.newSessionCwd === 'string' ? cfg.newSessionCwd.trim() : '';
   const workspaceRoots = configuredRoots.length ? configuredRoots : (fallbackCwd ? [fallbackCwd] : []);
-  const files = createFileService({ roots: workspaceRoots, log, maxFileBytes: cfg.filesMaxBytes });
+  const rawUploadMax = Number(cfg.filesMaxUploadBytes);
+  const filesMaxUploadBytes = Number.isFinite(rawUploadMax) && rawUploadMax > 0
+    ? Math.min(512 * 1024 * 1024, Math.max(4 * 1024 * 1024, Math.floor(rawUploadMax)))
+    : 64 * 1024 * 1024;
+  const files = createFileService({ roots: workspaceRoots, log, maxFileBytes: cfg.filesMaxBytes, maxUploadBytes: filesMaxUploadBytes });
   log.info(`工作区只读根数量：${files.listRoots().length}${configuredRoots.length ? '' : (fallbackCwd ? '（回退到 newSessionCwd）' : '（未配置 workspaceRoots）')}`);
   // 轻量实时进度（turn/start → tool/call → turn/end），无定时器纯内存
   const live = createLiveTracker();
@@ -213,9 +236,11 @@ export function apply(ctx, rawConfig = {}) {
     });
   };
   const shutdown = () => {
+    try { streamRelay.flushAll(); } catch { /* ignore */ }
     try { events.closeAll(); } catch { /* ignore */ }
     try { channels.stopAllTunnels(); } catch { /* ignore */ }
     try { channels.stopLanProxy(); } catch { /* ignore */ }
+    try { files.cleanupUploads(); } catch { /* ignore */ }
     try {
       server?.closeAllConnections?.();
       server?.close();
@@ -236,6 +261,16 @@ export function apply(ctx, rawConfig = {}) {
   const disposeInteractions = interactions.install(ctx);
   if (typeof disposeInteractions === 'function') ctx.effect(() => disposeInteractions, 'dsh-shore.interactions');
 
+  // 0.13.0 Phase F：逐 token 文本流来自实时事件 agent/assistant-stream（不是持久化 session/event）
+  // frame: start / chunk / end；按 attemptId 关联 turn/step。只转发 text-delta，reasoning/tool 不转。
+  const disposeAssistantStream = ctx.on?.('agent/assistant-stream', ({ agent, frame } = {}) => {
+    try {
+      const sid = agent?.session?.header?.id ?? agent?.session?.id ?? agent?.sessionId ?? '';
+      if (sid) streamRelay.onFrame(sid, frame);
+    } catch { /* ignore */ }
+  }, { global: true });
+  if (typeof disposeAssistantStream === 'function') ctx.effect(() => disposeAssistantStream, 'dsh-shore.assistant-stream');
+
   // session/event 按会话作用域派发 → 根作用域必须带 global
   const disposeSessionEvents = ctx.on?.('session/event', (session, event) => {
     try {
@@ -243,8 +278,18 @@ export function apply(ctx, rawConfig = {}) {
       const sid = session?.header?.id ?? session?.id ?? '';
       // 轻量进度对所有事件都过一遍（live 自己忽略 delta/未知事件）；原有 invalidate/broadcast 语义不变
       try { live.onEvent(sid, type, event); } catch { /* ignore */ }
+      // 0.13.0 Phase F：assistant/chunk → 只把可见 text-delta 走 SSE stream 帧；不 invalidate/broadcast change
+      if (type === 'assistant/chunk') {
+        try { streamRelay.onChunk(sid, event); } catch { /* ignore */ }
+        return;
+      }
       // 流式增量（delta/chunk 等）不触发手机端刷新，避免一轮回复里刷屏式重拉详情
       if (/(delta|chunk|partial|thinking|stream)/i.test(type)) return;
+      // 0.13.0：assistant/message / step/end / turn/end 先把残余流式文本 flush 出去，
+      // 让客户端先收完 stream 帧，再收到随后的 change 帧（清空流式气泡并刷新最终消息）。
+      try {
+        if (type === 'assistant/message' || type === 'step/end' || type === 'turn/end') streamRelay.onEnd(sid);
+      } catch { /* ignore */ }
       // tool/call、tool/result 这类中间事件只广播信号，不把详情标脏：
       // 手机可以刷（命中缓存很便宜），但不必为每个工具事件全量重读会话；
       // 等 assistant/message、turn/end 等非 tool 事件再统一重建。

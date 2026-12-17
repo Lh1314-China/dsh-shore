@@ -42,7 +42,13 @@ function cleanName(name) {
   return s.slice(0, 40);
 }
 
-export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, codesFile = '' }) {
+export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, codesFile = '', onDeviceInvalidated = null }) {
+  // 0.13.5 发布前审计 P0-1 / P1-1：设备被吊销 / 权限变更 / 登出 / E2EE 变更时通知外部
+  // （index.js 注入：关闭该设备已建立的 SSE 连接 + 清理该设备的 Web Push 订阅）。
+  function notifyInvalidated(dev, reason) {
+    if (!dev || typeof onDeviceInvalidated !== 'function') return;
+    try { onDeviceInvalidated(dev.id, reason); } catch { /* ignore */ }
+  }
   /** @type {Map<string, {hash:string, expiresAt:number, permission:string}>} 键是 sha256(code)，不存原文 */
   const codes = new Map();
   const deviceDaysMs = Math.max(1, Number(deviceDays) || 30) * 24 * 60 * 60 * 1000;
@@ -193,6 +199,7 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.revokedAt = Date.now();
     store.save();
     log.info(`设备已吊销 ${dev.id}`);
+    notifyInvalidated(dev, 'revoked');
     return dev;
   }
 
@@ -203,6 +210,8 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.permission = permission;
     store.save();
     log.info(`设备权限已改 ${dev.id} → ${permission}`);
+    // 任何权限变更都断开旧 SSE，让客户端重连并拿到新权限（P0-1）
+    notifyInvalidated(dev, 'permission_changed');
     return dev;
   }
 
@@ -229,6 +238,7 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.e2e = false; // 手机拿到 key 并激活前，先不强制加密，避免把已有页面锁外面
     store.save();
     log.info(`设备已生成 E2EE 口令 ${dev.id}（等待手机激活）`);
+    notifyInvalidated(dev, 'e2ee_changed');
     return { deviceId: dev.id, key, e2ee: false };
   }
 
@@ -241,6 +251,7 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.e2e = true;
     store.save();
     log.info(`设备 E2EE 已激活 ${dev.id}`);
+    notifyInvalidated(dev, 'e2ee_changed');
     return dev;
   }
 
@@ -252,6 +263,7 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.e2e = false;
     store.save();
     log.info(`设备 E2EE 已关闭 ${dev.id}`);
+    notifyInvalidated(dev, 'e2ee_off');
     return dev;
   }
 
@@ -270,6 +282,7 @@ export function createAuth({ store, log = { info() {} }, codeTtlMs, deviceDays, 
     dev.e2e = false;
     store.save();
     log.info(`设备 E2EE 已关闭 ${dev.id}`);
+    notifyInvalidated(dev, 'e2ee_off');
     return { ok: true, disabled: true, dev };
   }
 

@@ -109,7 +109,7 @@ test('index.js 通知触发：turn/end 带会话标题正文与 tag；待办通�
     // 1) turn/end：会话标题作正文，tag=turn-<sid 后 8 位>
     const sid = 'session-abcdef1234';
     handlers['session/event'][0](
-      { header: { id: sid }, projections: { values: { title: '关于潮汐的讨论' } } },
+      { header: { id: sid }, projections: { values: { title: '关于海边的讨论' } } },
       { type: 'turn/end', seq: 9 },
     );
     for (let i = 0; i < 40 && sends.length < 1; i += 1) await sleep(20);
@@ -117,7 +117,7 @@ test('index.js 通知触发：turn/end 带会话标题正文与 tag；待办通�
     assert.equal(sends[0].url, 'https://fcm.googleapis.com/trigger');
     const p1 = decryptBody(sends[0].init.body, ua);
     assert.equal(p1.title, '助手回复了');
-    assert.equal(p1.body, '关于潮汐的讨论');
+    assert.equal(p1.body, '关于海边的讨论');
     assert.equal(p1.tag, 'turn-' + sid.slice(-8));
 
     // 2) turn/end 无标题 → 兜底正文

@@ -11,7 +11,6 @@ const START_TIMEOUT_MS = 30_000
 export function createSshTunnel({
   sshBin = 'ssh', port = 8792, remoteHost = 'nokey@localhost.run', log = () => {}, onExit = () => {},
   spawnImpl = spawn, setTimer = setTimeout, clearTimer = clearTimeout, startTimeoutMs = START_TIMEOUT_MS,
-  platform = process.platform,
 } = {}) {
   let child = null
   let url = ''
@@ -35,7 +34,7 @@ export function createSshTunnel({
   function killChild() {
     if (!child) return
     try {
-      if (platform === 'win32') {
+      if (process.platform === 'win32') {
         spawnImpl('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
       } else {
         child.kill('SIGTERM')

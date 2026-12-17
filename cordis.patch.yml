@@ -1,12 +1,13 @@
-# dsh-shore（随身岸 2.0）的 bundle patch：插入自己的插件行（端口与旧版错开，可并存）
+# dsh-shore（随身岸 2.0）的 bundle patch：插入自己的插件行
 - insert:
     - id: dsh-shore
       name: dsh-shore
       config:
+        # 监听地址：默认 0.0.0.0（局域网/反代可访问）；只在本机使用请改成 127.0.0.1 并把 lanProxyPort 设为 0
         host: 0.0.0.0
         port: 8794
         lanProxyPort: 8795
-        # 可选：cloudflared 可执行文件路径；留空自动探测（插件目录 bin/cloudflared(.exe) → PATH → 找不到则跳过 quick 隧道）
+        # 可选：cloudflared 可执行文件路径；留空自动探测（插件目录 bin/cloudflared(.exe) → PATH；找不到则跳过 quick 隧道）
         tunnelBin: ''
         codeTtlMinutes: 10
         deviceDays: 30
@@ -14,17 +15,20 @@
         autoStartTunnel: false
         # 可选：新会话默认工作目录；留空=不指定，用宿主默认
         newSessionCwd: ''
-        # 可选的只读文件根目录数组；留空且未设 newSessionCwd 时文件页无根，UI 会提示「未配置 workspaceRoots」。
-        # 需要浏览工作区文件时显式配置绝对目录数组。只读（readonly）设备无权访问 /api/files/*（403）。
+        # 工作区文件页的根目录数组（绝对路径）；留空且未设 newSessionCwd 时文件页无根，UI 会提示「未配置 workspaceRoots」。
+        # 需要浏览/上传/重命名/删除工作区文件时显式配置；建议缩小到具体项目目录。
+        # 注意：full 权限设备可修改/删除根内任意文件（.git 目录受保护），不要把根设为整个 home 或整个磁盘。
         workspaceRoots: []
-        # 0.11.0：文件读取上限（字节，默认 4MB）；SSE 每连接最长寿命（秒，默认 1800，0=关闭）；
-        # push endpoint 白名单追加（默认已含 fcm/android/mozilla/Apple/.notify.windows.com；自建推送服务填这里，支持 .suffix 或 *.suffix）
+        # 文件读取与旧直传上限（字节，默认 4MB）；分片上传总上限（字节，默认 64MB，可配 4MB..512MB）
         filesMaxBytes: 4194304
+        filesMaxUploadBytes: 67108864
+        # SSE 每连接最长寿命（秒，默认 1800，0=关闭）
         sseMaxLifetimeSec: 1800
+        # push endpoint 白名单追加（默认已含 fcm/android/mozilla/Apple/.notify.windows.com；自建推送服务填这里，支持 .suffix 或 *.suffix）
         pushAllowedHosts: []
         # 可选：node 可执行文件路径（局域网反代用）；留空自动探测（配置/环境变量/当前 node/PATH/常见安装路径）
         nodeBin: ''
-        # 备用通知通道（默认关闭，留空 = 关闭；用户自行填写，不要提交到公开仓库）
+        # 备用通知通道（默认关闭，留空 = 关闭；自行填写密钥，不要提交到公开仓库）
         barkPushUrl: 'https://api.day.app/push'
         barkKey: ''
         telegramBotToken: ''

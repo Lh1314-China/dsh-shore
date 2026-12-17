@@ -40,6 +40,30 @@ export function pickClientIp(sockIpRaw, xffHeader) {
   return last || sockIp;
 }
 
+// 严格 base64 解码（/api/files/upload 与 /api/files/upload/chunk 共用）：
+// 只允许标准字母表与尾部 padding；允许省略 padding；拒绝空白/URL-safe/非规范编码。
+export function decodeStrictBase64(dataBase64) {
+  if (typeof dataBase64 !== 'string') return { ok: false, error: 'base64 数据不合法' };
+  const b64 = dataBase64;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return { ok: false, error: 'base64 数据不合法' };
+  const hasPad = b64.includes('=');
+  if (hasPad ? b64.length % 4 !== 0 : b64.length % 4 === 1) return { ok: false, error: 'base64 长度不合法' };
+  let normalized = b64;
+  if (!hasPad) {
+    const rem = b64.length % 4;
+    if (rem === 2) normalized += '==';
+    else if (rem === 3) normalized += '=';
+  }
+  let buf;
+  try {
+    buf = Buffer.from(normalized, 'base64');
+  } catch {
+    return { ok: false, error: 'base64 数据不合法' };
+  }
+  if (buf.toString('base64') !== normalized) return { ok: false, error: 'base64 数据不合法' };
+  return { ok: true, buf };
+}
+
 export function createHttpHandler({ publicDir, auth, gate, sessions, interactions = null, events = null, recent, log, readAttachment = null, version = '', assetTag = '', push = null, files = null, live = null, notifier = null, encryptJsonImpl = encryptJson, now = () => Date.now(), notifyTestMinIntervalMs = 10000, notifyTestMaxPerHour = 5 }) {
   // ── /api/notify/test 限流（0.11.0 P2）：同一设备 10s 内至多 1 次且每小时 ≤5 次；成功/失败都计数。
   // 用注入的 now() 便于单测；429 带 Retry-After（秒）。──
@@ -148,6 +172,18 @@ export function createHttpHandler({ publicDir, auth, gate, sessions, interaction
     }, body);
   }
 
+  // 0.13.5 发布前审计 P1-7：请求解密失败（E2EE_BAD）时的明文 400 控制响应。
+  // 注意：这是控制响应，不是业务数据，不含任何敏感内容（只有错误文案）；
+  // 带 x-shore-e2ee-error: bad 头让客户端区分「口令不对/请求被改」与「中间人降级」，
+  // 不把解密失败误报成 downgrade。E2EE 设备的真实业务响应仍必须带 x-shore-e2e: 1。
+  function sendE2eeBad(res, payload) {
+    delete res._shoreE2eKey;
+    delete res._shoreE2eAad;
+    try { res.removeHeader?.('x-shore-e2e'); } catch { /* ignore */ }
+    try { res.setHeader('x-shore-e2ee-error', 'bad'); } catch { /* ignore */ }
+    sendJson(res, 400, payload);
+  }
+
   function sendHtml(res, status, html) {
     writeBody(res, status, {
       'content-type': 'text/html; charset=utf-8',
@@ -243,7 +279,7 @@ export function createHttpHandler({ publicDir, auth, gate, sessions, interaction
 </style></head>
 <body><div class="card">
 <h1>随身岸 2.0</h1>
-<p>这里需要配对。用电脑端生成的一次性链接打开，或者把配对码贴进来；第一次配对会给这台设备起个名字。</p>
+<p>这里需要配对。用助手给的一次性链接打开，或者把配对码贴进来；第一次配对会给这台设备起个名字。</p>
 ${note}
 <form method="POST" action="/auth" autocomplete="off">
   <input name="code" value="${escapeHtml(code)}" placeholder="配对码" autocapitalize="off" autocorrect="off" spellcheck="false" required>
@@ -344,7 +380,7 @@ ${note}
           return;
         }
         notePairFailure(remote);
-        sendHtml(res, 403, pairPage({ error: '链接已失效、已被使用，或者口令不对。请让电脑端再生成一个。' }));
+        sendHtml(res, 403, pairPage({ error: '链接已失效、已被使用，或者口令不对。让助手再给一个吧。' }));
         return;
       }
       sendHtml(res, 401, pairPage());
@@ -398,7 +434,7 @@ ${note}
         res._shoreE2eKey = keyBuf;
         res._shoreE2eAad = aad;
       } else if (hasHeader) {
-        sendJson(res, 409, { ok: false, error: 'e2ee_not_active', message: '服务端未启用端到端加密（请在电脑端重新生成口令）' });
+        sendJson(res, 409, { ok: false, error: 'e2ee_not_active', message: '服务端未启用端到端加密（请让助手重新生成口令）' });
         return;
       }
       try {
@@ -407,7 +443,7 @@ ${note}
           let body = {};
           try { body = JSON.parse(raw) || {}; } catch { /* invalid json */ }
           const dev = auth.e2eeActivate?.(device.id, body?.proof);
-          if (!dev) { sendJson(res, 400, { ok: false, error: 'e2ee_activate_failed', message: '口令不对，或者还没在电脑端生成 E2EE 口令' }); return; }
+          if (!dev) { sendJson(res, 400, { ok: false, error: 'e2ee_activate_failed', message: '口令不对，或者还没让助手生成 E2EE 口令' }); return; }
           sendJson(res, 200, { ok: true, e2ee: true });
           return;
         }
@@ -419,6 +455,8 @@ ${note}
             raw = await readBody(req, 8 * 1024);
           } catch (err) {
             if (err && err.code === 'E2EE_BAD') {
+              // 设备已激活 E2EE（res._shoreE2eKey 已派生）→ 保持加密错误响应（与历史行为/测试一致）；
+              // 外层 catch 的 E2EE_BAD（如请求无法解密）才走明文控制响应 + x-shore-e2ee-error: bad。
               sendJson(res, 400, { ok: false, error: 'e2ee_disable_failed', message: '关闭加密需要口令证明' });
               return;
             }
@@ -455,8 +493,23 @@ ${note}
           return;
         }
         if (req.method === 'GET' && pathname === '/api/sessions') {
-          const list = await sessions.listSessions();
-          sendJson(res, 200, { ok: true, sessions: list });
+          // 0.13.2 Phase G：返回完整视图（sessions 兼容 + groups/pinnedSessionIds/archivedSessionIds）；
+          // 旧测试/旧 sessions 对象只有 listSessions 时退化但仍带齐四个字段。
+          let view;
+          if (typeof sessions.listSessionView === 'function') {
+            view = await sessions.listSessionView();
+          } else {
+            const list = await sessions.listSessions();
+            view = { sessions: Array.isArray(list) ? list : [], groups: [], pinnedSessionIds: [], archivedSessionIds: [] };
+          }
+          const safeView = view && typeof view === 'object' ? view : {};
+          sendJson(res, 200, {
+            ok: true,
+            sessions: Array.isArray(safeView.sessions) ? safeView.sessions : [],
+            groups: Array.isArray(safeView.groups) ? safeView.groups : [],
+            pinnedSessionIds: Array.isArray(safeView.pinnedSessionIds) ? safeView.pinnedSessionIds : [],
+            archivedSessionIds: Array.isArray(safeView.archivedSessionIds) ? safeView.archivedSessionIds : [],
+          });
           return;
         }
         // ── 工作区文件只读（0.7.0 Phase B）：根/列表/读取；不含写能力；E2EE 设备自动走加密信封 ──
@@ -484,6 +537,167 @@ ${note}
           const r = files.read(root, relPath);
           if (!r.ok) log.info(`files.read 拒绝 root=${root} path=${relPath} status=${r.status}（${r.error}）`);
           sendJson(res, r.ok ? 200 : (r.status || 400), r);
+          return;
+        }
+        // 0.13.3 Phase H2：大文件分片读取（权限同 /api/files/read；每次最多 2MB）
+        if (req.method === 'GET' && pathname === '/api/files/read-slice') {
+          if (!can(device, 'approve')) { sendJson(res, 403, { ok: false, error: 'forbidden', message: '只读设备不能浏览工作区文件' }); return; }
+          if (!files) { sendJson(res, 503, { ok: false, error: '文件服务未启用' }); return; }
+          const root = url.searchParams.get('root') || '';
+          const relPath = url.searchParams.get('path') || '';
+          const offsetRaw = url.searchParams.get('offset');
+          const limitRaw = url.searchParams.get('limit');
+          const parseIntParam = (raw, fallback) => {
+            if (raw === null || raw === '') return fallback;
+            if (!/^\d+$/.test(raw)) return null;
+            const n = Number(raw);
+            return Number.isInteger(n) ? n : null;
+          };
+          const offset = parseIntParam(offsetRaw, 0);
+          const limit = parseIntParam(limitRaw, 2 * 1024 * 1024);
+          if (offset === null) {
+            sendJson(res, 400, { ok: false, status: 400, error: 'offset 必须为非负整数' });
+            return;
+          }
+          if (limit === null || limit <= 0 || limit > 2 * 1024 * 1024) {
+            sendJson(res, 400, { ok: false, status: 400, error: limit !== null && limit > 2 * 1024 * 1024 ? 'limit 不能超过 2MB' : 'limit 必须为正整数' });
+            return;
+          }
+          const r = files.readSlice(root, relPath, { offset, limit });
+          if (!r.ok) log.info(`files.readSlice 拒绝 root=${root} path=${relPath} status=${r.status}（${r.error}）`);
+          sendJson(res, r.ok ? 200 : (r.status || 400), r);
+          return;
+        }
+        // 0.13.0 Phase F：工作区文件上传（写操作，必须 full 权限；不在 E2EE 豁免名单里）
+        if (req.method === 'POST' && pathname === '/api/files/upload') {
+          if (!can(device, 'full')) {
+            sendJson(res, 403, { ok: false, error: 'forbidden', message: '上传文件需要 full 权限' });
+            return;
+          }
+          if (!files) { sendJson(res, 503, { ok: false, error: '文件服务未启用' }); return; }
+          const raw = await readBody(req, 16 * 1024 * 1024);
+          let body = null;
+          try { body = JSON.parse(raw || '{}'); } catch { body = null; }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            sendJson(res, 400, { ok: false, error: '请求体必须是 JSON 对象' });
+            return;
+          }
+          const { root, path: relPath, dataBase64 } = body;
+          if (typeof root !== 'string' || typeof relPath !== 'string' || typeof dataBase64 !== 'string') {
+            sendJson(res, 400, { ok: false, error: '缺少或错误参数：root/path/dataBase64 必须是字符串' });
+            return;
+          }
+          if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
+            sendJson(res, 400, { ok: false, error: 'overwrite 必须是布尔值' });
+            return;
+          }
+          const decoded = decodeStrictBase64(dataBase64);
+          if (!decoded.ok) {
+            sendJson(res, 400, { ok: false, error: decoded.error });
+            return;
+          }
+          const buf = decoded.buf;
+          const result = files.write(root, relPath, buf, { overwrite: body.overwrite === true });
+          if (!result.ok) log.info(`files.write 拒绝 root=${root} path=${String(relPath).slice(0, 200)} status=${result.status || 400}（${result.error}）`);
+          sendJson(res, result.ok ? 200 : (result.status || 400), result);
+          return;
+        }
+        // 0.13.3 Phase H：文件重命名 / 删除（full 权限；不在 E2EE 豁免名单里）
+        if (req.method === 'POST' && (pathname === '/api/files/rename' || pathname === '/api/files/delete')) {
+          const isRename = pathname === '/api/files/rename';
+          if (!can(device, 'full')) {
+            sendJson(res, 403, { ok: false, error: 'forbidden', message: '重命名/删除文件需要 full 权限' });
+            return;
+          }
+          if (!files) { sendJson(res, 503, { ok: false, error: '文件服务未启用' }); return; }
+          const raw = await readBody(req, 64 * 1024);
+          let body = null;
+          try { body = JSON.parse(raw || '{}'); } catch { body = null; }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            sendJson(res, 400, { ok: false, error: '请求体必须是 JSON 对象' });
+            return;
+          }
+          const { root, path: relPath } = body;
+          if (typeof root !== 'string' || typeof relPath !== 'string' || (isRename && typeof body.newName !== 'string')) {
+            sendJson(res, 400, {
+              ok: false,
+              error: isRename ? '缺少或错误参数：root/path/newName 必须是字符串' : '缺少或错误参数：root/path 必须是字符串',
+            });
+            return;
+          }
+          const result = isRename
+            ? files.rename(root, relPath, body.newName)
+            : files.remove(root, relPath);
+          if (!result.ok) {
+            log.info(`${isRename ? 'files.rename' : 'files.remove'} 拒绝 root=${root} path=${String(relPath).slice(0, 200)} status=${result.status || 400}（${result.error}）`);
+          }
+          sendJson(res, result.ok ? 200 : (result.status || 400), result);
+          return;
+        }
+        // 0.13.3 Phase H：大文件分片上传（start / chunk / finish / abort；均 full 权限，E2EE 自动）
+        // 0.13.4 Phase H3：新增 upload/status（弱网中断后核对服务端已收字节/下一片序号，不含内容）
+        if (req.method === 'POST' && (pathname === '/api/files/upload/start' || pathname === '/api/files/upload/chunk' || pathname === '/api/files/upload/finish' || pathname === '/api/files/upload/abort' || pathname === '/api/files/upload/status')) {
+          if (!can(device, 'full')) {
+            sendJson(res, 403, { ok: false, error: 'forbidden', message: '上传文件需要 full 权限' });
+            return;
+          }
+          if (!files) { sendJson(res, 503, { ok: false, error: '文件服务未启用' }); return; }
+          const limit = pathname === '/api/files/upload/chunk' ? 8 * 1024 * 1024 : 64 * 1024;
+          const raw = await readBody(req, limit);
+          let body = null;
+          try { body = JSON.parse(raw || '{}'); } catch { body = null; }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            sendJson(res, 400, { ok: false, error: '请求体必须是 JSON 对象' });
+            return;
+          }
+          let result;
+          if (pathname === '/api/files/upload/start') {
+            const { root, path: relPath, size } = body;
+            if (typeof root !== 'string' || typeof relPath !== 'string' || typeof size !== 'number' || !Number.isInteger(size) || size < 0) {
+              sendJson(res, 400, { ok: false, error: '缺少或错误参数：root/path 必须为字符串，size 必须为非负整数' });
+              return;
+            }
+            if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
+              sendJson(res, 400, { ok: false, error: 'overwrite 必须是布尔值' });
+              return;
+            }
+            result = files.startUpload(root, relPath, size, { overwrite: body.overwrite === true, deviceId: device.id });
+          } else if (pathname === '/api/files/upload/chunk') {
+            const { uploadId, index, dataBase64 } = body;
+            if (typeof uploadId !== 'string' || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || typeof dataBase64 !== 'string') {
+              sendJson(res, 400, { ok: false, error: '缺少或错误参数：uploadId/dataBase64 必须为字符串，index 必须为非负整数' });
+              return;
+            }
+            const decoded = decodeStrictBase64(dataBase64);
+            if (!decoded.ok) {
+              sendJson(res, 400, { ok: false, error: decoded.error });
+              return;
+            }
+            result = files.appendUploadChunk({ uploadId, index, data: decoded.buf, deviceId: device.id });
+          } else if (pathname === '/api/files/upload/status') {
+            const { uploadId } = body;
+            if (typeof uploadId !== 'string' || !uploadId) {
+              sendJson(res, 400, { ok: false, error: '缺少或错误参数：uploadId 必须为非空字符串' });
+              return;
+            }
+            result = files.uploadStatus({ uploadId, deviceId: device.id });
+            if (result.ok) {
+              try { log.info(`files.upload.status uploadId=${uploadId} received=${result.received} nextIndex=${result.nextIndex}`); } catch { /* ignore */ }
+            }
+          } else {
+            const { uploadId } = body;
+            if (typeof uploadId !== 'string') {
+              sendJson(res, 400, { ok: false, error: '缺少或错误参数：uploadId 必须为字符串' });
+              return;
+            }
+            result = pathname === '/api/files/upload/finish'
+              ? files.finishUpload({ uploadId, deviceId: device.id })
+              : files.abortUpload({ uploadId, deviceId: device.id });
+          }
+          if (!result.ok) {
+            log.info(`files.upload 拒绝 path=${pathname} status=${result.status || 400}（${result.error}）`);
+          }
+          sendJson(res, result.ok ? 200 : (result.status || 400), result);
           return;
         }
         // 图片附件（H5 聊天里显示缩略图）：只给已配对设备看
@@ -552,7 +766,11 @@ ${note}
           return;
         }
         if (req.method === 'GET' && pathname === '/api/events' && events) {
-          events.subscribe(req, res, { e2eKey: res._shoreE2eKey || null, e2eAad: res._shoreE2eAad || '' });
+          events.subscribe(req, res, {
+            deviceId: device.id,
+            e2eKey: res._shoreE2eKey || null,
+            e2eAad: res._shoreE2eAad || '',
+          });
           return;
         }
         const mApprove = /^\/api\/approvals\/([^/]+)\/decide$/.exec(pathname);
@@ -665,7 +883,13 @@ ${note}
         if (req.method === 'GET' && pathname === '/api/push/key') {
           if (!push) { sendJson(res, 503, { ok: false, error: 'Web Push 未启用' }); return; }
           try {
-            sendJson(res, 200, { ok: true, publicKey: push.publicKey() });
+            // 按设备给出是否已订阅（可选字段，兼容旧客户端；key 本身是全局 VAPID 公钥）
+            const deviceSubscriptions = typeof push.countForDevice === 'function' ? push.countForDevice(device.id) : undefined;
+            sendJson(res, 200, {
+              ok: true,
+              publicKey: push.publicKey(),
+              ...(deviceSubscriptions === undefined ? {} : { deviceSubscriptions }),
+            });
           } catch (err) {
             if (err && err.code === 'VAPID_CORRUPT') {
               sendJson(res, 503, { ok: false, error: 'vapid_corrupt', message: 'vapid.json 损坏，请修复或删除后重新订阅' });
@@ -681,7 +905,7 @@ ${note}
           const raw = await readBody(req, 8 * 1024);
           let body = {};
           try { body = JSON.parse(raw || '{}') || {}; } catch { /* invalid json */ }
-          const r = push.subscribe(body.subscription, { ua });
+          const r = push.subscribe(device.id, body.subscription, { ua });
           if (r.ok) log.info(`设备 ${device.id} 订阅系统通知（共 ${r.count} 个）`);
           const { status: errStatus, ...payload } = r || {};
           sendJson(res, r.ok ? 200 : (errStatus || 400), payload);
@@ -693,7 +917,7 @@ ${note}
           const raw = await readBody(req, 8 * 1024);
           let body = {};
           try { body = JSON.parse(raw) || {}; } catch { /* invalid json */ }
-          const r = push.unsubscribe({ endpoint: String(body.endpoint || ''), id: String(body.id || '') });
+          const r = push.unsubscribe(device.id, { endpoint: String(body.endpoint || ''), id: String(body.id || '') });
           sendJson(res, 200, r);
           return;
         }
@@ -845,11 +1069,10 @@ ${note}
         return;
       } catch (err) {
         if (err && err.code === 'E2EE_BAD') {
-          // 解密失败：用明文回错误（客户端此时可能没有正确口令，加密回它只会变成看不懂的密文）
+          // 解密失败：用明文回控制错误（客户端此时可能没有正确口令，加密回它只会变成看不懂的密文）
           delete res._shoreE2eKey;
           delete res._shoreE2eAad;
-          res.removeHeader?.('x-shore-e2e');
-          sendJson(res, 400, { ok: false, error: err.message || '端到端解密失败' });
+          sendE2eeBad(res, { ok: false, error: err.message || '端到端解密失败' });
           return;
         }
         if (err && err.code === 'BODY_TOO_LARGE') {

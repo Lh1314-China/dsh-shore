@@ -46,7 +46,7 @@ function numArg(v, fallback, min = 0) {
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log(`用法: node scripts/soak.mjs --cookie 'shore_sess=...' [选项]
-  --base <url>          默认 http://127.0.0.1:8794
+  --base <url>          默认 http://127.0.0.1:8794（本机直连；远程/隧道地址请显式传入）
   --cookie <cookie>     必需；也可以用环境变量 SHORE_COOKIE（形如 shore_sess=...）
   --rounds <n>          默认 20
   --interval-ms <ms>    默认 300

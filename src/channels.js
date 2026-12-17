@@ -44,6 +44,100 @@ export function orderLinkUrls({ prefer = 'auto', primaryUrls = [], publicUrls = 
   return urls;
 }
 
+/**
+ * 解析局域网反代用的 node 可执行文件（0.13.5 发布前审计 P1-2：跨平台，不写死路径）。
+ * 优先级：
+ *   1) cfg.nodeBin（显式配置，trim；文件存在才用）
+ *   2) process.execPath（仅当 basename 是 node / node.exe，避免 Electron 等其他可执行文件）
+ *   3) 环境变量 DSH_SHORE_NODE_BIN / NODE_BIN
+ *   4) PATH 中的 node（Windows: node.exe）
+ *   5) 平台常见路径（Windows 用 %ProgramFiles%/%LOCALAPPDATA% 环境变量拼；
+ *      macOS /opt/homebrew/bin/node、/usr/local/bin/node；Linux /usr/bin/node、/usr/local/bin/node）
+ *   6) 'node' 兜底（found=false，由调用方记日志/报告）
+ * 返回 { bin, source, found, tried }；不抛错，便于单测。
+ */
+export function resolveNodeBin({
+  cfgNodeBin = '',
+  execPath = process.execPath,
+  env = process.env,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+} = {}) {
+  const isWin = platform === 'win32';
+  const exeName = isWin ? 'node.exe' : 'node';
+  const sep = isWin ? '\\' : '/';
+  const isFile = (p) => {
+    if (!p || typeof p !== 'string') return false;
+    try { return Boolean(existsSync(p)); } catch { return false; }
+  };
+  const baseName = (p) => {
+    const m = /[\\/]([^\\/]+)$/.exec(String(p || ''));
+    return (m ? m[1] : String(p || '')).toLowerCase();
+  };
+  const tried = [];
+
+  const tryCandidate = (value, source) => {
+    const p = typeof value === 'string' ? value.trim() : '';
+    if (!p) return null;
+    tried.push(p);
+    if (isFile(p)) return { bin: p, source, found: true, tried };
+    return null;
+  };
+
+  // 1) 显式配置优先
+  let hit = tryCandidate(cfgNodeBin, 'cfg');
+  if (hit) return hit;
+
+  // 2) 当前 node 进程（仅真正的 node 可执行文件）
+  const execBase = baseName(execPath);
+  if (execBase === 'node' || execBase === 'node.exe') {
+    hit = tryCandidate(execPath, 'execPath');
+    if (hit) return hit;
+  }
+
+  // 3) 环境变量
+  for (const [key, val] of [['DSH_SHORE_NODE_BIN', env.DSH_SHORE_NODE_BIN], ['NODE_BIN', env.NODE_BIN]]) {
+    const p = typeof val === 'string' ? val.trim() : '';
+    if (!p) continue;
+    hit = tryCandidate(p, `env:${key}`);
+    if (hit) return hit;
+  }
+
+  // 4) PATH 扫描
+  const pathEnv = String(env.PATH || env.Path || env.path || '');
+  const pathDelim = isWin ? ';' : ':';
+  for (const rawDir of pathEnv.split(pathDelim)) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, '$1').replace(/[\\/]+$/, '');
+    if (!dir) continue;
+    const cand = dir.endsWith(sep) ? dir + exeName : dir + sep + exeName;
+    tried.push(cand);
+    if (isFile(cand)) return { bin: cand, source: 'path', found: true, tried };
+  }
+
+  // 5) 平台常见路径
+  const platformCandidates = [];
+  if (isWin) {
+    const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA];
+    for (const r of roots) {
+      const s = typeof r === 'string' ? r.trim() : '';
+      if (s) platformCandidates.push(`${s}\\nodejs\\node.exe`);
+    }
+    const local = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+    if (local) platformCandidates.push(`${local}\\Programs\\nodejs\\node.exe`);
+  } else if (platform === 'darwin') {
+    platformCandidates.push('/opt/homebrew/bin/node', '/usr/local/bin/node');
+  } else {
+    platformCandidates.push('/usr/bin/node', '/usr/local/bin/node');
+  }
+  for (const p of platformCandidates) {
+    tried.push(p);
+    if (isFile(p)) return { bin: p, source: 'platform', found: true, tried };
+  }
+
+  // 6) 兜底：交给 PATH 解析 'node'
+  return { bin: 'node', source: 'fallback', found: false, tried };
+}
+
 /** 隧道健康检查间隔：默认 90 秒；0 关闭；其余夹在 30–600 秒 */
 export function normalizeTunnelHealthIntervalSec(value) {
   if (value === false || value === 0 || value === '0') return 0;
@@ -51,102 +145,6 @@ export function normalizeTunnelHealthIntervalSec(value) {
   if (!Number.isFinite(n)) return 90;
   if (n <= 0) return 0;
   return Math.min(600, Math.max(30, Math.round(n)));
-}
-
-function joinForPlatform(platform, ...parts) {
-  return platform === 'win32' ? path.win32.join(...parts) : path.posix.join(...parts);
-}
-
-/** node 可执行文件自动探测（纯函数，可单测；不依赖本机真实文件，注入 existsSync/platform/env） */
-export function findNodeBin({
-  cfgNodeBin = '',
-  env = process.env,
-  platform = process.platform,
-  existsSync = fs.existsSync,
-  delimiter = platform === 'win32' ? ';' : ':',
-  execPath = process.execPath,
-} = {}) {
-  const exists = (p) => { try { return Boolean(p) && existsSync(p); } catch { return false; } };
-  const isWin = platform === 'win32';
-  const exeName = isWin ? 'node.exe' : 'node';
-  const join = (...parts) => joinForPlatform(platform, ...parts);
-  const explicit = String(cfgNodeBin || '').trim();
-  if (exists(explicit)) return explicit;
-  for (const key of ['DSH_SHORE_NODE_BIN', 'NODE_BIN']) {
-    const v = String(env?.[key] || '').trim();
-    if (exists(v)) return v;
-  }
-  const ep = String(execPath || '').trim();
-  if (ep) {
-    const base = ep.split(/[\\/]/).pop().toLowerCase();
-    if ((base === 'node' || base === 'node.exe') && exists(ep)) return ep;
-  }
-  const rawPath = env?.PATH || env?.Path || env?.path || '';
-  if (rawPath) {
-    for (const dir of String(rawPath).split(delimiter)) {
-      const d = dir.trim().replace(/^"+|"+$/g, '');
-      if (!d) continue;
-      const cand = join(d, exeName);
-      if (exists(cand)) return cand;
-    }
-  }
-  const common = [];
-  if (isWin) {
-    const pf = env?.ProgramFiles || env?.PROGRAMFILES || (env?.SystemDrive ? `${env.SystemDrive}\\Program Files` : '');
-    if (pf) common.push(join(pf, 'nodejs', 'node.exe'));
-    const lad = env?.LOCALAPPDATA || env?.LocalAppData || '';
-    if (lad) common.push(join(lad, 'Programs', 'nodejs', 'node.exe'));
-  } else if (platform === 'darwin') {
-    common.push('/opt/homebrew/bin/node', '/usr/local/bin/node');
-  } else {
-    common.push('/usr/bin/node', '/usr/local/bin/node');
-  }
-  for (const c of common) if (exists(c)) return c;
-  return '';
-}
-
-/** cloudflared 可执行文件探测：配置路径 → pluginDir/bin/cloudflared(.exe) → PATH → ''（纯函数） */
-export function findTunnelBin({
-  cfgTunnelBin = '',
-  pluginDir = '',
-  env = process.env,
-  platform = process.platform,
-  existsSync = fs.existsSync,
-  delimiter = platform === 'win32' ? ';' : ':',
-} = {}) {
-  const exists = (p) => { try { return Boolean(p) && existsSync(p); } catch { return false; } };
-  const isWin = platform === 'win32';
-  const exeName = isWin ? 'cloudflared.exe' : 'cloudflared';
-  const explicit = String(cfgTunnelBin || '').trim();
-  if (explicit) return explicit;
-  if (pluginDir) {
-    const bundled = joinForPlatform(platform, String(pluginDir), 'bin', exeName);
-    if (exists(bundled)) return bundled;
-  }
-  const rawPath = env?.PATH || env?.Path || env?.path || '';
-  if (rawPath) {
-    for (const dir of String(rawPath).split(delimiter)) {
-      const d = dir.trim().replace(/^"+|"+$/g, '');
-      if (!d) continue;
-      const cand = joinForPlatform(platform, d, exeName);
-      if (exists(cand)) return cand;
-    }
-  }
-  return '';
-}
-
-/** 跨平台结束进程：Windows spawn taskkill /PID /T /F；非 Windows process.kill(pid, sig)（依赖可注入便于单测） */
-export function killPidForPlatform(pid, sig = 'SIGTERM', {
-  platform = process.platform,
-  killImpl = (p, s) => process.kill(p, s),
-  spawnImpl = cpSpawn,
-} = {}) {
-  const id = Number(pid);
-  if (!(id > 0)) return false;
-  if (platform === 'win32') {
-    try { spawnImpl('taskkill', ['/PID', String(id), '/T', '/F'], { windowsHide: true }); return true; } catch { return false; }
-  }
-  try { killImpl(id, sig); return true; } catch { return false; }
 }
 
 export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} }) {
@@ -188,7 +186,9 @@ export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} })
     if (!(Number(pid) > 0)) return false;
     try { process.kill(Number(pid), 0); return true; } catch (err) { return err?.code === 'EPERM'; }
   };
-  const killPid = typeof deps.killPid === 'function' ? deps.killPid : (pid, sig = 'SIGTERM') => killPidForPlatform(pid, sig, { spawnImpl: cpSpawn });
+  const killPid = typeof deps.killPid === 'function' ? deps.killPid : (pid, sig = 'SIGTERM') => {
+    try { process.kill(Number(pid), sig); return true; } catch { return false; }
+  };
   const probeProxy = typeof deps.probeProxy === 'function' ? deps.probeProxy : (port, timeoutMs = 800) => new Promise((resolve) => {
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
@@ -255,7 +255,7 @@ export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} })
     return Promise.race([promise, timeout]).finally(() => cancelTimer(handle));
   }
 
-  const tunnelBin = findTunnelBin({ cfgTunnelBin: cfg.tunnelBin, pluginDir, env: process.env, platform: process.platform, existsSync: fs.existsSync });
+  const tunnelBin = String(cfg.tunnelBin || '').trim() || path.join(pluginDir, 'bin', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared');
   const tunnelFactory = deps.tunnelFactory || createTunnel;
   const sshTunnelFactory = deps.sshTunnelFactory || createSshTunnel;
   const serveoTunnelFactory = deps.serveoTunnelFactory || createServeoTunnel;
@@ -273,10 +273,11 @@ export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} })
     log: (m) => log.info(m),
     onExit: () => onTunnelExit('cloudflare'),
   });
-  const winSysRoot = process.env.SystemRoot || process.env.windir || '';
-  const winSsh = winSysRoot ? path.win32.join(winSysRoot, 'System32', 'OpenSSH', 'ssh.exe') : '';
+  // 0.13.5 发布前审计 P1-2：Windows 上不写死盘符，用 %SystemRoot% 拼 OpenSSH 路径，否则走 PATH 的 ssh
+  const winRoot = String(process.env.SystemRoot || process.env.windir || '').trim();
+  const winSshPath = winRoot ? path.join(winRoot, 'System32', 'OpenSSH', 'ssh.exe') : '';
   const sshBin = process.platform === 'win32'
-    ? (winSsh && fs.existsSync(winSsh) ? winSsh : 'ssh.exe')
+    ? (winSshPath && fs.existsSync(winSshPath) ? winSshPath : 'ssh')
     : 'ssh';
   const sshTunnel = sshTunnelFactory({
     sshBin,
@@ -686,8 +687,16 @@ export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} })
     const proxyPort = Number(cfg.lanProxyPort);
     if (!(proxyPort > 0)) return;
     const script = path.join(pluginDir, 'server', 'lan-proxy.js');
-    const nodeBin = findNodeBin({ cfgNodeBin: cfg.nodeBin, env: process.env, platform: process.platform, existsSync: fs.existsSync });
-    if (!nodeBin) { log.info('找不到 node 可执行文件，局域网反代不启动'); return; }
+    const resolvedNode = resolveNodeBin({ cfgNodeBin: cfg.nodeBin });
+    if (String(cfg.nodeBin || '').trim() && resolvedNode.source !== 'cfg') {
+      log.info(`配置的 nodeBin 不可用（${String(cfg.nodeBin).trim()}），改用 ${resolvedNode.bin}（来源 ${resolvedNode.source}）`);
+    }
+    if (resolvedNode.source === 'fallback') {
+      // 找不到具体 node 文件：记日志 + lanProxyError，仍用 PATH 的 node 兜底试一次（spawn 失败会走 error/exit 处理）
+      lanProxyError = '找不到 node 可执行文件（请配置 nodeBin 或把 node 加入 PATH）';
+      log.info(`找不到 node 可执行文件（nodeBin 未配置，PATH/常见路径也没有），尝试兜底 'node'`);
+    }
+    const nodeBin = resolvedNode.bin;
     lanProxyWanted = true;
     lanProxyStarting = true;
     try {
@@ -752,9 +761,16 @@ export function createChannels({ pluginDir, cfg, dataDir = '', log, deps = {} })
             }, LAN_PROXY_RESTART_MS);
           }
         });
+        child.on?.('error', (err) => {
+          lanProxyError = `局域网反代启动失败：${String(err?.message ?? err)}`;
+          log.info(lanProxyError);
+          if (lanProxy === child) lanProxy = null;
+          lanProxyWanted = false;
+        });
         log.info(`局域网反代已启动：0.0.0.0:${proxyPort} -> 127.0.0.1:${cfg.port}`);
       } catch (err) {
-        log.info(`局域网反代启动失败：${String(err?.message ?? err)}`);
+        lanProxyError = `局域网反代启动失败：${String(err?.message ?? err)}`;
+        log.info(lanProxyError);
         lanProxy = null;
         lanProxyWanted = false;
       }

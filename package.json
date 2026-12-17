@@ -1,8 +1,8 @@
 {
   "name": "dsh-shore",
-  "version": "0.12.1",
+  "version": "0.13.5",
   "type": "module",
-  "description": "dsh-shore · 随身岸 2.0：DSH 手机 H5 控制台（设备令牌配对、权限档位、集中来源栅栏、多通道回退、SSE 实时刷新、分页历史、发图/缩略图、审批提问、离线队列、只读文件页、PWA 与 E2EE）。",
+  "description": "dsh-shore · 随身岸 2.0：DSH 手机 H5 控制台（设备令牌配对、权限档位、集中来源栅栏、多通道、SSE 与逐 token 文本流、审批提问、离线队列、工作区文件浏览/上传/分片/重命名/删除、E2EE v2、Web Push、PWA）。",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
@@ -64,7 +64,9 @@
     "webpush",
     "e2ee",
     "sse",
+    "streaming",
     "files",
+    "file-upload",
     "markdown",
     "attachment"
   ]

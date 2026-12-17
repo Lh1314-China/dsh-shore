@@ -1,0 +1,47 @@
+{
+  "name": "dsh-shore",
+  "version": "0.13.5",
+  "title": "随身岸 2.0",
+  "summary": "把 DSH 会话、审批、文件与通知接进手机：单插件、零运行时依赖的手机 H5 控制台，支持 PWA、E2EE v2 与多通道接入。",
+  "capabilities": [
+    "配对与设备权限：一次性配对链接/二维码、HttpOnly 设备 cookie、readonly / approve / full 三档权限、设备吊销与权限调整",
+    "多通道接入：Tailscale Funnel、Tailscale 直连、serveo 固定子域、Cloudflare quick 隧道、localhost.run、局域网反代；按配置自动选主链接、异常退出退避重连与健康检查",
+    "会话：列表默认分区/顺序与 DSH 一致（按 Workspace 分组，置顶在前，按最近用户提示词时间排序），隐藏空白/已归档/子代理；手机本地置顶与排序（↑/↓），恢复默认不影响 DSH",
+    "聊天：发文字/图片、逐 token 文本流 + 手机打字机显示、停止、队列（插队/撤回/重试）、审批与提问作答、模型/推理强度/预设切换、重命名、搜索、未读/最近查看",
+    "离线与缓存：消息分页 + SWR 缓存、离线补发队列（clientId 幂等）、Markdown 渲染、代码复制、图片灯箱",
+    "工作区文件（full 权限写，approve 可读）：浏览/下载（>4MB 分片读取）、上传（≤256KB 直传；>256KB 自适应分片，起始 64KB，上限默认 64MB）、重命名、删除（仅空目录；.git 受保护）",
+    "E2EE v2：/api JSON、附件图片、SSE change 与 stream 帧加密（AES-256-GCM）；防降级与 E2EE_BAD 区分；关闭需 HMAC proof",
+    "通知：Web Push（RFC8291 aes128gcm + VAPID，带正文）、可选 Bark / Telegram 备用通道、待办数量提醒",
+    "PWA：可添加到主屏、离线壳、安装引导、快捷方式",
+    "多主机入口（轻量版）：手机保存多台随身岸地址并切换（只传地址列表，不传凭据，各自配对）"
+  ],
+  "limits": [
+    "只做 DSH 的手机 H5 控制台：没有屏幕画面/键鼠控制，也没有内置 P2P/中继（依赖现有隧道/Tailscale/局域网）",
+    "文件页需要显式配置 workspaceRoots；full 权限设备可修改/删除工作区内任意非 .git 文件，建议缩小到具体项目目录",
+    "大文件默认上限 64MB（filesMaxUploadBytes，可配 4MB..512MB）；上传会话在服务端内存，刷新页面或重启服务后需重新上传；慢网体验取决于网络链路",
+    "真机验收项（iPhone Safari/PWA 的 E2EE 图片与 SSE、iOS Web Push、Bark/Telegram 实网、Funnel 头、真实隧道自愈）需按 docs/IPHONE-ACCEPTANCE.md 逐项确认",
+    "兼容范围以 package.json 的 engines（Node >=22）与 DSH 当前版本为准；多主机为轻量切换，各自站点分别配对，cookie/E2EE/本地置顶排序互不迁移",
+    "含免费可选外部程序：cloudflared（可选）、ssh（可选）；不装也能用 Funnel/publicUrl/serveo/局域网反代等",
+    "装完需要重启 DSH"
+  ],
+  "coworkers": [],
+  "engines": [
+    {
+      "name": "cloudflared（可选）",
+      "why": "只有 Cloudflare quick 隧道需要。不装也能用 Tailscale Funnel/publicUrl、serveo、localhost.run、局域网反代等通道。",
+      "install": "从 Cloudflare 官方发布页下载 cloudflared(.exe)，放到本插件目录的 bin/ 下，或在 dsh-shore 配置的 tunnelBin 填其绝对路径（或加入 PATH）。"
+    },
+    {
+      "name": "OpenSSH 客户端（可选）",
+      "why": "serveo 固定子域 / localhost.run 兜底通道需要 PATH 中存在 ssh。",
+      "install": "Windows 10+：设置 → 可选功能 → 安装 OpenSSH 客户端；macOS/Linux：通常已自带或从包管理器安装 openssh-client。"
+    }
+  ],
+  "next": "重启 DSH 后，让 DSH 助手调用 shore 工具 link 生成一次性配对链接（或者对助手说「生成手机的随身岸配对链接」），用手机浏览器打开链接完成配对。需要文件页时先在 profile 的 dsh-shore 配置里填写 workspaceRoots（建议具体项目目录）；只在本机使用请把 host 改为 127.0.0.1 并把 lanProxyPort 设为 0。",
+  "tools": [
+    {
+      "name": "shore",
+      "what": "管理随身岸：生成一次性配对链接/二维码（link）、查看状态（status）、设备与权限（devices / revoke / set_permission）、E2EE（e2ee / e2ee_off）、消息来源（origins）、隧道开关（tunnel_start / tunnel_stop）、通知与推送测试（notify_test / push_test）等"
+    }
+  ]
+}

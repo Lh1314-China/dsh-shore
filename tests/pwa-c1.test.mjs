@@ -100,7 +100,7 @@ test('sw.js 语法合法（node --check），含离线壳策略与排除逻辑',
   const check = spawnSync(process.execPath, ['--check', swPath], { encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr || 'sw.js 语法错误');
   const src = fs.readFileSync(swPath, 'utf8');
-  assert.match(src, /shore-shell-20261215-3000/, 'cache 名需带版本');
+  assert.match(src, /shore-shell-20261217-1600/, 'cache 名需带版本');
   assert.match(src, /networkFirst/);
   assert.match(src, /addEventListener\('fetch'/);
   assert.match(src, /addEventListener\('push'/);
@@ -117,28 +117,28 @@ test('sw.js 语法合法（node --check），含离线壳策略与排除逻辑',
   assert.match(src, /event\.data\.json\(\)/);
 });
 
-test('index.html / app.js 资源版本号统一为 20261215-3000', () => {
+test('index.html / app.js 资源版本号统一为 20261217-1600', () => {
   const html = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
-  assert.match(html, /style\.css\?v=20261215-3000/);
-  assert.match(html, /app\.js\?v=20261215-3000/);
-  assert.match(app, /ui-logic\.js\?v=20261215-3000/);
-  assert.match(app, /outbox\.js\?v=20261215-3000/);
-  assert.match(app, /markdown\.js\?v=20261215-3000/);
+  assert.match(html, /style\.css\?v=20261217-1600/);
+  assert.match(html, /app\.js\?v=20261217-1600/);
+  assert.match(app, /ui-logic\.js\?v=20261217-1600/);
+  assert.match(app, /outbox\.js\?v=20261217-1600/);
+  assert.match(app, /markdown\.js\?v=20261217-1600/);
   for (const old of ['20261215-2900', '20261215-2600', '20261215-2500', '20261215-2400', '20261215-2300']) {
     assert.equal(html.includes(old), false, `index.html 不应残留旧版本 ${old}`);
     assert.equal(app.includes(old), false, `app.js 不应残留旧版本 ${old}`);
   }
 });
 
-test('SW 缓存名与静态资源 ?v= 版本一致（都用 20261215-3000，旧版不存在）', () => {
+test('SW 缓存名与静态资源 ?v= 版本一致（都用 20261217-1600，旧版不存在）', () => {
   const html = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
   const sw = fs.readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8');
   const m = /const SHELL_CACHE = 'shore-shell-([0-9-]+)';/.exec(sw);
   assert.ok(m, 'sw.js 必须有 SHELL_CACHE 常量');
   const swVer = m[1];
-  assert.equal(swVer, '20261215-3000');
+  assert.equal(swVer, '20261217-1600');
   const htmlVers = [...html.matchAll(/\?v=([0-9-]+)/g)].map((x) => x[1]);
   const appVers = [...app.matchAll(/\?v=([0-9-]+)/g)].map((x) => x[1]);
   assert.ok(htmlVers.length >= 2 && appVers.length >= 3);

@@ -130,6 +130,9 @@ body {
 .msg.user .bubble .tag { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
 .msg.assistant .bubble { border-bottom-left-radius: 4px; }
 .msg.assistant .bubble .tag { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+/* 0.13.0：逐 token 文本流气泡（只显示可见正文，纯 textContent + pre-wrap） */
+.msg.assistant.streaming .bubble { border-style: dashed; }
+.msg.assistant.streaming .stream-text { white-space: pre-wrap; word-break: break-word; }
 .msg.tool { flex-direction: column; align-items: flex-start; }
 .msg details {
   width: 100%;
@@ -287,11 +290,37 @@ h5.md-h { font-size: 14px; color: #cfe6f7; }
 .files-status.err { color: var(--err); }
 .files-status[hidden] { display: none; }
 .files-list { display: flex; flex-direction: column; gap: 6px; }
-.files-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.files-item:active { background: #163149; }
+.files-item { display: flex; align-items: center; gap: 4px; width: 100%; padding: 2px 4px 2px 0; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); box-sizing: border-box; }
+.files-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 10px 8px 10px 12px; border: 0; border-radius: 12px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.files-main:active { background: #163149; }
+.files-actions { flex: none; display: flex; align-items: center; gap: 4px; padding-right: 2px; }
+.files-act { min-width: 38px; min-height: 38px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font-size: 16px; line-height: 1; cursor: pointer; }
+.files-act:active { background: #163149; }
 .files-ico { flex: none; font-size: 16px; }
 .files-name { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .files-meta { flex: none; font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
+
+/* 0.13.3 Phase H：多主机切换（轻量版） */
+.hosts-body { flex: 1; overflow-y: auto; padding: 12px 12px calc(20px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 8px; }
+.hosts-card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.hosts-section-title { font-size: 12px; font-weight: 700; color: var(--muted); margin: 8px 2px 0; }
+.hosts-list { display: flex; flex-direction: column; gap: 6px; }
+.hosts-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.hosts-card .hosts-row { border: 0; }
+.hosts-main { flex: 1; min-width: 0; }
+.hosts-name { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hosts-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); font-size: 10px; font-weight: 700; vertical-align: middle; }
+.hosts-url { font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-top: 3px; overflow-wrap: anywhere; word-break: break-all; }
+.hosts-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.hosts-btn { min-height: 36px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.hosts-btn:active { background: #163149; }
+.hosts-btn:disabled { opacity: .55; cursor: default; }
+.hosts-btn.danger { color: var(--err); border-color: #6b3030; }
+.hosts-form { display: flex; flex-direction: column; gap: 8px; }
+.hosts-input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); font: inherit; font-size: 14px; outline: none; }
+.hosts-input:focus { border-color: var(--accent); }
+.hosts-add { min-height: 42px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--accent); background: #123246; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.hosts-add:active { background: #163149; }
 
 /* 会话管理（0.8.0 Phase C1）：收藏 / 未读 / 搜索 / 安装引导 / 重命名 */
 .page-head h1.renameable { cursor: pointer; text-decoration: underline dotted rgba(159, 184, 204, .45); text-underline-offset: 3px; }
@@ -321,6 +350,40 @@ h5.md-h { font-size: 14px; color: #cfe6f7; }
 }
 .favbtn.on { color: var(--warn); }
 .card.unread .ttl { font-weight: 800; }
+/* 0.13.2 Phase G：会话分区 / 本地置顶 / 本地排序 */
+.list-tools { display: flex; gap: 8px; margin: 0 0 10px; }
+.list-tool {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.list-tool.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.list-tool[hidden] { display: none; }
+.session-group { margin-bottom: 14px; }
+.group-head { display: flex; align-items: center; gap: 8px; margin: 4px 2px 8px; font-size: 12px; color: var(--muted); }
+.group-title { flex: 1; min-width: 0; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-count { flex: none; font-size: 11px; color: var(--muted); }
+.group-empty { color: var(--muted); font-size: 12px; padding: 4px 2px 10px; }
+.badge.pc-pin { color: var(--warn); border-color: #6b5326; }
+.movebtn {
+  flex: none;
+  width: 38px;
+  border: 0;
+  border-left: 1px solid rgba(36, 68, 95, .5);
+  background: transparent;
+  color: var(--accent);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.movebtn:disabled { opacity: .3; cursor: default; }
+.card.sorting .card-main { cursor: default; }
 .unread-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px rgba(47, 182, 201, .7); }
 .searchbar { margin-bottom: 10px; }
 .search-input {

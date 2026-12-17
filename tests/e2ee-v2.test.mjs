@@ -407,9 +407,13 @@ test('客户端源码接线：E2EE 附件 / SSE / 版本 / CSP blob', () => {
   const httpSrc = fs.readFileSync(path.join(ROOT, 'src', 'http.js'), 'utf8');
   assert.match(httpSrc, /img-src 'self' blob: data:/);
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '0.12.1');
+  assert.equal(pkg.version, '0.13.5');
   const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
-  assert.match(changelog, /## 0\.12\.0 — 2026-12-15/);
+  assert.match(changelog, /## 0\.13\.5 — 2026-12-17/);
+  assert.match(changelog, /## 0\.13\.4 — 2026-12-16/);
+  assert.match(changelog, /## 0\.13\.3 — 2026-12-16/);
+  assert.match(changelog, /## 0\.13\.2 — 2026-12-16/);
+  assert.match(changelog, /## 0\.13\.0 — 2026-12-16/);
   assert.match(changelog, /## 0\.11\.1 — 2026-12-15/);
   assert.match(changelog, /## 0\.11\.0 — 2026-12-15/);
   assert.match(changelog, /## 0\.10\.1 — 2026-12-15/);

@@ -210,18 +210,18 @@ test('P1-6 Secure cookie：x-forwarded-proto=https（Funnel）时 Set-Cookie 带
 
 test('gate: host allow list, origin and sec-fetch-site', () => {
   const gate = createGate({
-    lanIps: () => ['192.0.2.5'],
+    lanIps: () => ['192.168.1.5'],
     getTunnelHosts: () => ['abc.trycloudflare.com'],
     extraHosts: ['custom.example.com'],
   });
   const check = (headers) => gate.check({ headers });
   assert.equal(check({ host: '127.0.0.1:8794' }).ok, true);
   assert.equal(check({ host: 'localhost:8794' }).ok, true);
-  assert.equal(check({ host: '192.0.2.5:8795' }).ok, true);
+  assert.equal(check({ host: '192.168.1.5:8795' }).ok, true);
   assert.equal(check({ host: 'abc.trycloudflare.com' }).ok, true);
   assert.equal(check({ host: 'custom.example.com' }).ok, true);
   assert.equal(check({ host: 'evil.example.com' }).ok, false);
-  assert.equal(check({ host: '192.0.2.6:8795' }).ok, false);
+  assert.equal(check({ host: '192.168.1.6:8795' }).ok, false);
   assert.equal(check({ host: '127.0.0.1:8794', origin: 'http://127.0.0.1:8794' }).ok, true);
   assert.equal(check({ host: '127.0.0.1:8794', origin: 'http://evil.example.com' }).reason, 'origin');
   assert.equal(check({ host: '127.0.0.1:8794', 'sec-fetch-site': 'cross-site' }).reason, 'sec-fetch-site');

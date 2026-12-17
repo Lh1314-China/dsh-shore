@@ -70,6 +70,189 @@ export function isSubagentSession(raw) {
   return origin === 'subagent' || depth > 0;
 }
 
+// ── 会话列表视图（0.13.2 Phase G）：默认分区/顺序与 DSH 相同 + 手机本地排序/置顶的服务端数据 ──
+
+// 规范化工作区路径用于 cwd ↔ workspace.path 匹配：\ → /、去尾部斜杠、大小写不敏感（Windows 盘符差异）。
+export function normalizeWorkspacePath(p) {
+  let s = String(p ?? '').trim().replace(/\\/g, '/');
+  s = s.replace(/\/+$/, '');
+  return s.toLowerCase();
+}
+
+export function matchWorkspaceByCwd(workspaces, cwd) {
+  const target = normalizeWorkspacePath(cwd);
+  if (!target) return null;
+  for (const ws of Array.isArray(workspaces) ? workspaces : []) {
+    if (!ws || typeof ws !== 'object') continue;
+    if (normalizeWorkspacePath(ws.path) === target) return ws;
+  }
+  return null;
+}
+
+// blank 会话判定：raw.blank 显式 false 优先；否则看 raw.blank === true 或 projection 的 blank（新字段优先，兼容旧路径）。
+export function isBlankSession(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.blank === false) return false;
+  if (raw.blank === true) return true;
+  const v1 = raw.projectionValues?.sessionListMetadata?.blank;
+  if (typeof v1 === 'boolean') return v1;
+  const v2 = raw.projections?.values?.sessionListMetadata?.blank;
+  if (typeof v2 === 'boolean') return v2;
+  return false;
+}
+
+// 默认显示顺序（DSH updated 模式）：置顶分区在前、普通在后；两个分区内 updatedAt 降序，同时间按 id 升序。
+export function compareSessionOrder(a, b) {
+  const ap = a?.pinned === true;
+  const bp = b?.pinned === true;
+  if (ap !== bp) return ap ? -1 : 1;
+  const at = numOrNull(a?.updatedAt) ?? 0;
+  const bt = numOrNull(b?.updatedAt) ?? 0;
+  if (at !== bt) return bt - at;
+  const aid = String(a?.id ?? '');
+  const bid = String(b?.id ?? '');
+  if (aid === bid) return 0;
+  return aid < bid ? -1 : 1;
+}
+
+export function orderSessionIds(sessions) {
+  return (Array.isArray(sessions) ? sessions.slice() : [])
+    .filter((s) => s && typeof s === 'object')
+    .sort(compareSessionOrder)
+    .map((s) => String(s?.id ?? ''));
+}
+
+function workspaceDisplayTitle(ws) {
+  const t = typeof ws?.title === 'string' ? ws.title.trim() : '';
+  if (t) return t;
+  const base = cwdBase(ws?.path);
+  if (base) return base;
+  const p = typeof ws?.path === 'string' ? ws.path.trim() : '';
+  if (p) return p;
+  return '未命名工作区';
+}
+
+// 规范化 registry.list() 返回值；任一工作区条目字段缺失/非法（无 id、sessionIds 非数组）→ 返回 null 触发降级。
+function normalizeWorkspaceList(workspaces) {
+  if (!Array.isArray(workspaces)) return null;
+  const out = [];
+  for (const ws of workspaces) {
+    if (!ws || typeof ws !== 'object') return null;
+    let rawId;
+    try { rawId = ws.id ?? ws.workspaceId; } catch { return null; }
+    if (rawId === undefined || rawId === null || String(rawId) === '') return null;
+    let rawIds;
+    try { rawIds = ws.sessionIds; } catch { return null; }
+    if (!Array.isArray(rawIds)) return null;
+    out.push({
+      id: String(rawId),
+      title: workspaceDisplayTitle(ws),
+      path: typeof ws.path === 'string' ? ws.path : '',
+      sessionIds: rawIds.map((x) => String(x)).filter(Boolean),
+    });
+  }
+  return out;
+}
+
+// 纯函数：把已归一化的会话条目按 DSH 规则分组/排序，过滤 blank/archived/重复 id。
+//   - workspaces 为 null/非法 → 降级为单个「未分组」分组；
+//   - 分组顺序严格按 workspaces 顺序，空 Workspace 保留；不属于任何 Workspace 的会话放末尾「未分组」桶；
+//   - 一个会话只归入第一个包含它的 Workspace（重复 id 防御）；
+//   - groups[].sessionIds / sessions 均按默认显示顺序（pinned 前、updatedAt desc、id asc）。
+export function groupSessionView({ items, workspaces, pinnedSessionIds = [], archivedSessionIds = [] } = {}) {
+  const pins = Array.isArray(pinnedSessionIds)
+    ? pinnedSessionIds.map((x) => String(x)).filter(Boolean)
+    : [];
+  const archived = Array.isArray(archivedSessionIds)
+    ? archivedSessionIds.map((x) => String(x)).filter(Boolean)
+    : [];
+  const pinSet = new Set(pins);
+  const archivedSet = new Set(archived);
+
+  const seen = new Set();
+  const visible = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it !== 'object') continue;
+    const id = String(it.id ?? '');
+    if (!id || seen.has(id)) continue;
+    if (it.blank === true) continue;
+    if (archivedSet.has(id)) continue;
+    seen.add(id);
+    visible.push({ ...it, id, pinned: pinSet.has(id), workspaceId: '', workspaceTitle: '' });
+  }
+  const byId = new Map(visible.map((s) => [s.id, s]));
+  const wsList = normalizeWorkspaceList(workspaces);
+  const groups = [];
+
+  if (!wsList) {
+    const ordered = visible.slice().sort(compareSessionOrder);
+    groups.push({ id: '', title: '', path: '', sessionIds: ordered.map((s) => s.id) });
+  } else {
+    const assigned = new Set();
+    for (const ws of wsList) {
+      const memberSeen = new Set();
+      const memberIds = [];
+      for (const sid of ws.sessionIds) {
+        if (assigned.has(sid) || memberSeen.has(sid)) continue;
+        if (!byId.has(sid)) continue;
+        memberSeen.add(sid);
+        assigned.add(sid);
+        memberIds.push(sid);
+      }
+      const ordered = memberIds.map((sid) => byId.get(sid)).sort(compareSessionOrder);
+      for (const s of ordered) {
+        s.workspaceId = ws.id;
+        s.workspaceTitle = ws.title;
+      }
+      groups.push({ id: ws.id, title: ws.title, path: ws.path, sessionIds: ordered.map((s) => s.id) });
+    }
+    const orphans = visible.filter((s) => !assigned.has(s.id)).sort(compareSessionOrder);
+    if (orphans.length) {
+      groups.push({ id: '', title: '', path: '', sessionIds: orphans.map((s) => s.id) });
+    }
+  }
+
+  const sessionOut = [];
+  const emitted = new Set();
+  for (const g of groups) {
+    for (const sid of g.sessionIds) {
+      if (emitted.has(sid)) continue;
+      const s = byId.get(sid);
+      if (!s) continue;
+      emitted.add(sid);
+      sessionOut.push(s);
+    }
+  }
+  return {
+    sessions: sessionOut,
+    groups,
+    pinnedSessionIds: pins.slice(),
+    archivedSessionIds: archived.slice(),
+  };
+}
+
+// 读宿主 workspaceRegistry（try/catch 安全）；取不到/调用抛错/字段非法 → 降级（不修改 registry 数据）。
+async function readWorkspaceRegistry(ctx) {
+  const degraded = { ok: false, workspaces: null, pinnedSessionIds: [], archivedSessionIds: [] };
+  let svc = null;
+  try {
+    svc = (typeof ctx?.get === 'function' ? ctx.get('workspaceRegistry') : undefined) ?? ctx?.workspaceRegistry ?? null;
+  } catch { svc = null; }
+  if (!svc || typeof svc.list !== 'function') return degraded;
+  try {
+    const rawList = await svc.list();
+    const ws = normalizeWorkspaceList(rawList);
+    if (!ws) return degraded;
+    const pinnedRaw = svc.pinnedSessionIds;
+    const archivedRaw = svc.archivedSessionIds;
+    const pinned = Array.isArray(pinnedRaw) ? pinnedRaw.map((x) => String(x)).filter(Boolean) : [];
+    const archived = Array.isArray(archivedRaw) ? archivedRaw.map((x) => String(x)).filter(Boolean) : [];
+    return { ok: true, workspaces: ws, pinnedSessionIds: pinned, archivedSessionIds: archived };
+  } catch {
+    return degraded;
+  }
+}
+
 export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, log, onDetailFresh }) {
   const debug = (tag, value) => {
     if (typeof value === 'string') log.debug(`${tag} ${value}`);
@@ -206,7 +389,7 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
     if (entry.building) entry.dirty = true;
   }
 
-  async function listSessions() {
+  async function loadSessionView() {
     let rawItems = [];
     let source = 'controller';
     try {
@@ -224,6 +407,7 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
     }
     debug('list.source', source);
 
+    const reg = await readWorkspaceRegistry(ctx);
     const items = [];
     for (const raw of rawItems) {
       if (!raw || typeof raw !== 'object') continue;
@@ -232,10 +416,13 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
       if (!id) continue;
       if (isSubagentSession(raw)) continue;
       let agent = null;
-      try { agent = ctx.get('agents')?.get?.(id) ?? null; } catch { /* ignore */ }
+      try { agent = ctx.get?.('agents')?.get?.(id) ?? null; } catch { /* ignore */ }
       const running = raw.running === true || raw.status === 'running' || agent?.status === 'running' || raw.agent?.status === 'running';
-      const projTitle = raw.projections?.values?.title;
+      const projTitle = raw.projections?.values?.title ?? raw.projectionValues?.title;
       const projPreset = raw.projections?.values?.agentPreset;
+      const createdAt = numOrNull(raw.createdAt ?? header.createdAt);
+      const updatedAt = numOrNull(raw.updatedAt ?? raw.projectionValues?.sessionListMetadata?.lastPromptAt ?? raw.projections?.values?.sessionListMetadata?.lastPromptAt ?? raw.lastPromptAt ?? raw.lastActivityAt ?? raw.lastActiveAt ?? raw.activityAt ?? raw.time ?? header.updatedAt ?? createdAt);
+      const lastPromptAt = numOrNull(raw.projectionValues?.sessionListMetadata?.lastPromptAt ?? raw.projections?.values?.sessionListMetadata?.lastPromptAt ?? raw.lastPromptAt ?? null);
       items.push({
         id: String(id),
         title: typeof projTitle === 'string' ? projTitle : (typeof raw.title === 'string' ? raw.title : (typeof raw.name === 'string' ? raw.name : '')),
@@ -243,13 +430,38 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
         workspace: cwdBase(raw.cwd ?? header.cwd ?? ''),
         running,
         live: raw.live === true || Boolean(agent?.session) || Boolean(raw.active),
-        updatedAt: numOrNull(raw.updatedAt ?? raw.projections?.values?.sessionListMetadata?.lastPromptAt ?? raw.lastActivityAt ?? raw.lastActiveAt ?? raw.activityAt ?? raw.time ?? header.updatedAt ?? header.createdAt),
-        createdAt: numOrNull(raw.createdAt ?? header.createdAt),
+        updatedAt,
+        createdAt,
         presets: raw.agentPreset ?? projPreset ?? header.agentPreset ?? '',
+        workspaceId: '',
+        workspaceTitle: '',
+        pinned: false,
+        blank: isBlankSession(raw),
+        lastPromptAt,
       });
     }
-    items.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    return items.map((it) => ({ ...it, title: it.title || `未命名会话 ${it.id.replace(/^session-/, '').slice(0, 8)}` }));
+    const view = groupSessionView({
+      items,
+      workspaces: reg.ok ? reg.workspaces : null,
+      pinnedSessionIds: reg.pinnedSessionIds,
+      archivedSessionIds: reg.archivedSessionIds,
+    });
+    for (const it of view.sessions) {
+      if (!it.title) it.title = `未命名会话 ${it.id.replace(/^session-/, '').slice(0, 8)}`;
+    }
+    return view;
+  }
+
+  // 旧接口保持：返回按分组顺序 + 组内默认显示顺序排好的 sessions 数组。
+  async function listSessions() {
+    const view = await loadSessionView();
+    return view.sessions;
+  }
+
+  // 0.13.2 Phase G：完整列表视图 { sessions, groups, pinnedSessionIds, archivedSessionIds }。
+  async function listSessionView() {
+    const view = await loadSessionView();
+    return view;
   }
 
   function extractMessages(events) {
@@ -475,7 +687,17 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
   async function createSession() {
     const request = {};
     const cwd = String(cfg.newSessionCwd || '').trim();
-    if (cwd) request.cwd = cwd;
+    let matched = null;
+    if (cwd) {
+      const reg = await readWorkspaceRegistry(ctx);
+      if (reg.ok && Array.isArray(reg.workspaces)) {
+        matched = matchWorkspaceByCwd(reg.workspaces, cwd);
+      }
+    }
+    // 0.13.2 Phase G：能匹配到 Workspace 时只传 workspaceId（gateway 拒绝 workspaceId 与 cwd 并存）；
+    // 匹配不到/无 workspaceRegistry 时退回 { cwd }（旧行为）。
+    if (matched && matched.id) request.workspaceId = matched.id;
+    else if (cwd) request.cwd = cwd;
     const result = await ctx.sessionController.create(request);
     debug('create.result', result);
     return result;
@@ -741,7 +963,7 @@ export function createSessionsApi({ ctx, cfg, mobileSent, rememberMobileSent, lo
   }
 
   return {
-    listSessions, sessionDetail, promptSession, cancelSession, createSession, origins,
+    listSessions, listSessionView, sessionDetail, promptSession, cancelSession, createSession, origins,
     readQueue, updateQueueItem, invalidateDetail, saveImageAttachment,
     getControls, selectSessionModel, selectSessionPreset, renameSession, searchSessions,
   };

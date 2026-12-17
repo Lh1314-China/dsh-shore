@@ -191,17 +191,17 @@ test('P1-4：异常退出后安排 5s 重启；stopLanProxy 取消该定时器',
 });
 
 test('P1-6 lan-proxy：转发头覆盖客户端 XFF（::ffff: 归一）并设 x-forwarded-proto: http；Host 保留', () => {
-  assert.equal(normalizeRemoteAddress('::ffff:192.0.2.9'), '192.0.2.9');
+  assert.equal(normalizeRemoteAddress('::ffff:192.168.1.9'), '192.168.1.9');
   const out = buildForwardHeaders({
-    host: '192.0.2.5:8795',
+    host: '192.168.1.5:8795',
     'x-forwarded-for': '6.6.6.6, 7.7.7.7',
     'X-Forwarded-For': '8.8.8.8',
     'x-forwarded-proto': 'https',
     cookie: 'shore_sess=x',
-  }, '::ffff:192.0.2.9');
-  assert.equal(out['x-forwarded-for'], '192.0.2.9', '客户端自带 XFF 必须被覆盖');
+  }, '::ffff:192.168.1.9');
+  assert.equal(out['x-forwarded-for'], '192.168.1.9', '客户端自带 XFF 必须被覆盖');
   assert.equal(out['x-forwarded-proto'], 'http');
-  assert.equal(out.host, '192.0.2.5:8795', 'Host 不改（Origin 栅栏要求）');
+  assert.equal(out.host, '192.168.1.5:8795', 'Host 不改（Origin 栅栏要求）');
   assert.equal(out.cookie, 'shore_sess=x');
   const xffKeys = Object.keys(out).filter((k) => k.toLowerCase() === 'x-forwarded-for');
   assert.equal(xffKeys.length, 1, '不能同时留下大小写重复 XFF');

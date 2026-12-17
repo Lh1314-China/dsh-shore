@@ -1,7 +1,7 @@
 // 随身岸 —— 手机 H5 控制台（零依赖）
-import { pruneEchoes, mergeMessageList, formatSize, joinRelPath, parentRelPath, toggleFavorite, isUnread, sortWithFavorites, markSeen, installTipText, parseSseChunk, classifySseFrame, isEncryptedResponse, classifyE2eResponse, decideApiResponse, estimateImagePayload } from './ui-logic.js?v=20261215-3000';
-import { loadOutbox, saveOutbox, addOutboxItem, removeOutboxItem, newClientId } from './outbox.js?v=20261215-3000';
-import { parseMarkdown, parseInline } from './markdown.js?v=20261215-3000';
+import { pruneEchoes, mergeMessageList, formatSize, joinRelPath, parentRelPath, togglePin, isUnread, normalizeSessionOrders, buildSessionSections, moveSessionInPartition, markSeen, installTipText, parseSseChunk, classifySseFrame, isEncryptedResponse, getE2eeErrorHeader, classifyE2eResponse, decideApiResponse, estimateImagePayload, createStreamState, applyStreamDelta, streamRevealStep, validateUploadName, checkUploadSize, uploadRelPath, UPLOAD_MAX_BYTES, checkLargeUploadSize, UPLOAD_MAX_LARGE_BYTES, UPLOAD_CHUNK_SIZE, UPLOAD_CLIENT_CHUNK_BYTES, UPLOAD_CLIENT_CHUNK_MIN, UPLOAD_CLIENT_CHUNK_MAX, UPLOAD_DIRECT_MAX_BYTES, adaptiveChunkBytes, runAdaptiveChunkedUpload, DOWNLOAD_CHUNK_BYTES, normalizeHostUrl, normalizeHosts, addHost, removeHost, encodeHostsForTransfer, decodeHostsForTransfer } from './ui-logic.js?v=20261217-1600';
+import { loadOutbox, saveOutbox, addOutboxItem, removeOutboxItem, newClientId } from './outbox.js?v=20261217-1600';
+import { parseMarkdown, parseInline } from './markdown.js?v=20261217-1600';
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 let toastTimer = null;
@@ -30,8 +30,9 @@ function el(tag, cls, text) {
   return node;
 }
 
-// ── 本地状态（收藏 / 最后查看时间 / 安装引导已关闭）──
-const FAVS_KEY = 'shore_favs';
+// ── 本地状态（本地置顶 shore_favs / 本地排序 / 最后查看时间 / 安装引导已关闭）──
+const FAVS_KEY = 'shore_favs'; // 0.13.2 起语义为「手机本地置顶 id 列表」（旧收藏自动成为手机置顶）
+const SESSION_ORDER_KEY = 'shore_session_order_v1';
 const LAST_SEEN_KEY = 'shore_last_seen';
 const INSTALL_TIP_KEY = 'shore_install_tip_dismissed';
 function readJsonLocal(key, fallback) {
@@ -49,12 +50,36 @@ function readFavs() {
 function saveFavs(list) {
   try { localStorage.setItem(FAVS_KEY, JSON.stringify(Array.isArray(list) ? list : [])); } catch { /* quota */ }
 }
+function readSessionOrders() {
+  return normalizeSessionOrders(readJsonLocal(SESSION_ORDER_KEY, {}));
+}
+function saveSessionOrders(map) {
+  try { localStorage.setItem(SESSION_ORDER_KEY, JSON.stringify(normalizeSessionOrders(map))); } catch { /* quota */ }
+}
+function clearSessionOrders() {
+  try { localStorage.removeItem(SESSION_ORDER_KEY); } catch { /* quota */ }
+}
 function readLastSeen() {
   const v = readJsonLocal(LAST_SEEN_KEY, {});
   return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 }
 function saveLastSeen(map) {
   try { localStorage.setItem(LAST_SEEN_KEY, JSON.stringify(map && typeof map === 'object' ? map : {})); } catch { /* quota */ }
+}
+// 0.13.3 Phase H：多主机切换（轻量版）——只存名字与地址；各站点 cookie/E2EE/本地置顶与排序各自保存
+const HOSTS_KEY = 'shore_hosts';
+function readHosts() {
+  try { return normalizeHosts(readJsonLocal(HOSTS_KEY, [])); } catch { return []; }
+}
+function saveHosts(list) {
+  try { localStorage.setItem(HOSTS_KEY, JSON.stringify(normalizeHosts(list))); } catch { /* quota */ }
+}
+function currentHostBase() {
+  try {
+    const r = normalizeHostUrl(location.origin + location.pathname);
+    if (r.ok) return r.url;
+  } catch { /* ignore */ }
+  return String(location.origin || '').replace(/\/+$/, '');
 }
 
 // ── Markdown 渲染（结构化 parser → DOM，全程 textContent，绝不 innerHTML）──
@@ -301,7 +326,7 @@ async function fetchAttachment(src, mediaType) {
       throw new Error('图片请求失败：' + (err && err.message ? err.message : err));
     }
     if (res.status === 401) {
-      app.replaceChildren(el('div', 'empty', '登录已失效，请用电脑端生成的新配对链接重新打开。'));
+      app.replaceChildren(el('div', 'empty', '登录已失效，请用助手给的新链接重新打开。'));
       const err = new Error('unauthorized');
       err.status = 401;
       throw err;
@@ -321,7 +346,7 @@ async function fetchAttachment(src, mediaType) {
       throw err;
     }
     if (res.status === 401) {
-      app.replaceChildren(el('div', 'empty', '登录已失效，请用电脑端生成的新配对链接重新打开。'));
+      app.replaceChildren(el('div', 'empty', '登录已失效，请用助手给的新链接重新打开。'));
       const err = new Error('unauthorized');
       err.status = 401;
       throw err;
@@ -423,7 +448,8 @@ async function api(path, options) {
   //   - 426 → e2ee_required；其它缺头 → 降级失败（toast 限频 + 抛错，不解析明文）；
   //   - 有 x-shore-e2e: 1 头 → decrypt，仍要求 { e2e: 'v1:...' } 信封。
   const hasE2eHeader = isEncryptedResponse(res.headers);
-  const action = classifyE2eResponse({ e2eOn, status: res.status, hasE2eHeader });
+  const e2eeErrorHeader = getE2eeErrorHeader(res.headers);
+  const action = classifyE2eResponse({ e2eOn, status: res.status, hasE2eHeader, e2eeErrorHeader });
   if (action === 'e2ee_required') {
     try { if (typeof openE2eSheet === 'function') openE2eSheet(); } catch { /* ignore */ }
     const err = new Error('需要端到端口令，请在 🔐 面板输入');
@@ -433,8 +459,22 @@ async function api(path, options) {
   }
   // 401 明文控制响应：在降级判定之前处理，绝不读取/使用 body（含带头的异常 401）
   if (res.status === 401) {
-    app.replaceChildren(el('div', 'empty', '登录已失效，请用电脑端生成的新配对链接重新打开。'));
+    app.replaceChildren(el('div', 'empty', '登录已失效，请用助手给的新链接重新打开。'));
     throw new Error('unauthorized');
+  }
+  if (action === 'e2ee_bad') {
+    // 0.13.5 发布前审计 P1-7：服务端解密失败（口令不对/请求被改）的明文控制响应；
+    // 只读取其中明文 error 作为错误文案，不当业务数据使用，也不弹「可能被降级」toast。
+    let serverError = '';
+    try {
+      const text400 = await res.text();
+      const j = text400 ? JSON.parse(text400) : null;
+      if (j && typeof j === 'object' && typeof j.error === 'string') serverError = j.error;
+    } catch { serverError = ''; }
+    const err = new Error(serverError || '端到端解密失败（口令不对或请求被改）');
+    err.code = 'e2ee_bad';
+    err.status = 400;
+    throw err;
   }
   if (action === 'downgrade') {
     notifyE2eDowngrade();
@@ -453,7 +493,7 @@ async function api(path, options) {
       const j = text409 ? JSON.parse(text409) : null;
       bodyError = j && typeof j === 'object' ? j.error : undefined;
     } catch { bodyError = undefined; }
-    const decision = decideApiResponse({ e2eOn: true, status: res.status, hasE2eHeader, bodyError });
+    const decision = decideApiResponse({ e2eOn: true, status: res.status, hasE2eHeader, e2eeErrorHeader, bodyError });
     if (decision !== 'e2ee_not_active') {
       notifyE2eDowngrade();
       const err = new Error('响应未加密，可能被中间人降级；请检查网络或重新启用加密');
@@ -593,7 +633,7 @@ function isStandalone() {
   } catch { return false; }
 }
 
-// 端到端加密面板（列表页 🔐）：粘贴电脑端生成的口令 → 只发 HMAC 证明给服务端 → 本地保存口令并刷新
+// 端到端加密面板（列表页 🔐）：粘贴助手给的口令 → 只发 HMAC 证明给服务端 → 本地保存口令并刷新
 async function openE2eSheet() {
   if (document.querySelector('.sheet-mask.e2e')) return;
   const mask = el('div', 'sheet-mask e2e');
@@ -608,7 +648,7 @@ async function openE2eSheet() {
   const boundary = '注意：E2EE v2 加密 /api 的 JSON 请求/响应、附件图片和 SSE change 信号；SSE 心跳 ping 明文（不含敏感内容），静态壳/配对页与 /api/version 明文，Web Push 正文按 RFC8291 加密到浏览器订阅密钥（不走 E2EE 信封，见 docs/E2EE.md）。';
   const info = el('div', 'sheet-info', hasKey
     ? `本机已保存口令：/api JSON、图片附件与 SSE 信号会加密。${boundary}`
-    : `在电脑端生成 E2EE 口令（shore e2ee），把返回的口令抄/贴进来（只显示一次）。口令本身不会发给服务器，只发一个 HMAC 证明。${boundary}`);
+    : `在电脑对助手说「给手机开 E2EE」，把返回的口令抄/贴进来（只显示一次）。口令本身不会发给服务器，只发一个 HMAC 证明。${boundary}`);
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'sheet-select';
@@ -734,7 +774,7 @@ function mountList() {
       await api('/api/logout', { method: 'POST', body: '{}' });
       stopTimer();
       stopSse();
-      app.replaceChildren(el('div', 'empty', '已退出。要再用，让电脑端生成一条新的配对链接。'));
+      app.replaceChildren(el('div', 'empty', '已退出。要再用，让助手给一条新的配对链接。'));
     } catch (e) {
       toast('退出失败：' + e.message);
       logoutBtn.disabled = false;
@@ -771,7 +811,10 @@ function mountList() {
   const filesBtn = el('button', null, '📁 文件');
   filesBtn.type = 'button';
   filesBtn.addEventListener('click', () => { location.hash = '#/files'; });
-  newBar.append(newBtn, filesBtn);
+  const hostsBtn = el('button', null, '🖥 主机');
+  hostsBtn.type = 'button';
+  hostsBtn.addEventListener('click', () => { location.hash = '#/hosts'; });
+  newBar.append(newBtn, filesBtn, hostsBtn);
   body.append(newBar);
 
   // 安装引导（可关闭；standalone 不显示）
@@ -807,6 +850,18 @@ function mountList() {
   searchWrap.hidden = true;
   body.append(searchWrap);
 
+  // 手机本地置顶 / 本地排序工具条（0.13.2 Phase G）
+  const listTools = el('div', 'list-tools');
+  const sortToggleBtn = el('button', 'list-tool', '⇅ 排序');
+  sortToggleBtn.type = 'button';
+  sortToggleBtn.title = '在分区内上移 / 下移会话（手机本地排序，不改电脑端）';
+  const resetBtn = el('button', 'list-tool', '恢复默认');
+  resetBtn.type = 'button';
+  resetBtn.hidden = true;
+  resetBtn.title = '清除手机本地排序与本地置顶，恢复与 DSH 相同的默认排序';
+  listTools.append(sortToggleBtn, resetBtn);
+  body.append(listTools);
+
   const conn = el('div', 'connnote');
   conn.hidden = true;
   body.append(conn);
@@ -814,8 +869,16 @@ function mountList() {
   body.append(listWrap);
   let loading = false;
   let lastSessions = [];
+  let lastGroups = [];
   let favs = readFavs();
+  let orders = readSessionOrders();
+  let sortMode = false;
   let searchSeq = 0;
+
+  function updateResetButton() {
+    const hasOrders = Object.values(orders).some((arr) => Array.isArray(arr) && arr.length > 0);
+    resetBtn.hidden = !(favs.length > 0 || hasOrders);
+  }
 
   async function runSearch(q) {
     const seq = ++searchSeq;
@@ -865,8 +928,9 @@ function mountList() {
       const r = await api('/api/sessions');
       dot.classList.remove('off');
       conn.hidden = true;
-      lastSessions = r.sessions || [];
-      renderList(listWrap, lastSessions);
+      lastSessions = Array.isArray(r.sessions) ? r.sessions : [];
+      lastGroups = Array.isArray(r.groups) ? r.groups : [];
+      renderList();
     } catch (e) {
       dot.classList.add('off');
       if (e.message !== 'unauthorized') {
@@ -879,46 +943,120 @@ function mountList() {
     }
   }
 
-  function renderList(wrap, sessions) {
+  function renderList() {
+    const wrap = listWrap;
     wrap.replaceChildren();
-    if (!sessions.length) {
+    updateResetButton();
+    if (!lastSessions.length) {
       wrap.append(el('div', 'empty', '还没有会话。点上面新建一个吧。'));
       return;
     }
     const lastSeen = readLastSeen();
-    const sorted = sortWithFavorites(sessions, favs);
-    for (const s of sorted) {
-      const isFav = favs.includes(s.id);
-      const unread = isUnread(s, lastSeen, '');
-      const card = el('div', 'card' + (unread ? ' unread' : ''));
-      const mainBtn = el('button', 'card-main');
-      mainBtn.type = 'button';
-      const row1 = el('div', 'row1');
-      if (unread) row1.append(el('span', 'unread-dot'));
-      const ttl = el('span', 'ttl', s.title || s.id);
-      const badge = el('span', 'badge' + (s.running ? ' run' : ''), s.running ? '运行中' : '空闲');
-      row1.append(ttl, badge);
-      const row2 = el('div', 'row2');
-      row2.append(el('span', 'ws', s.workspace || '（工作区未知）'));
-      row2.append(el('span', 'id', s.id));
-      const when = relTime(s.updatedAt);
-      if (when) row2.append(el('span', 'when', when));
-      mainBtn.append(row1, row2);
-      mainBtn.addEventListener('click', () => openSession(s.id));
-      const favBtn = el('button', 'favbtn' + (isFav ? ' on' : ''), isFav ? '★' : '☆');
-      favBtn.type = 'button';
-      favBtn.title = isFav ? '取消收藏' : '收藏';
-      favBtn.setAttribute('aria-label', isFav ? '取消收藏' : '收藏');
-      favBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        favs = toggleFavorite(favs, s.id);
-        saveFavs(favs);
-        renderList(wrap, sessions);
-      });
-      card.append(mainBtn, favBtn);
-      wrap.append(card);
+    const sections = buildSessionSections(lastSessions, lastGroups, favs, orders);
+    for (const sec of sections) {
+      const groupEl = el('div', 'session-group');
+      const ghead = el('div', 'group-head');
+      const groupTitle = sec.key ? ('📁 ' + sec.title) : (sec.title || '未分组');
+      ghead.append(el('span', 'group-title', groupTitle));
+      const countText = sec.pinnedIds.length
+        ? `${sec.count} 个会话 · 置顶 ${sec.pinnedIds.length}`
+        : `${sec.count} 个会话`;
+      ghead.append(el('span', 'group-count', countText));
+      groupEl.append(ghead);
+      if (!sec.sessions.length) {
+        groupEl.append(el('div', 'group-empty', '暂无会话'));
+        wrap.append(groupEl);
+        continue;
+      }
+      const pinnedSet = new Set(sec.pinnedIds.map((x) => String(x)));
+      const orderIds = sec.sessions.map((x) => String(x.id));
+      for (let idx = 0; idx < sec.sessions.length; idx += 1) {
+        const s = sec.sessions[idx];
+        const sid = String(s.id);
+        const isPinnedLocal = favs.includes(sid);
+        const isPinnedDsh = s.pinned === true;
+        const unread = isUnread(s, lastSeen, '');
+        const card = el('div', 'card' + (unread ? ' unread' : '') + (sortMode ? ' sorting' : ''));
+        const mainBtn = el('button', 'card-main');
+        mainBtn.type = 'button';
+        const row1 = el('div', 'row1');
+        if (unread) row1.append(el('span', 'unread-dot'));
+        const ttl = el('span', 'ttl', s.title || s.id);
+        row1.append(ttl);
+        if (isPinnedDsh) row1.append(el('span', 'badge pc-pin', '电脑置顶'));
+        const badge = el('span', 'badge' + (s.running ? ' run' : ''), s.running ? '运行中' : '空闲');
+        row1.append(badge);
+        const row2 = el('div', 'row2');
+        row2.append(el('span', 'ws', s.workspaceTitle || s.workspace || '（工作区未知）'));
+        row2.append(el('span', 'id', s.id));
+        const when = relTime(s.updatedAt);
+        if (when) row2.append(el('span', 'when', when));
+        mainBtn.append(row1, row2);
+        mainBtn.addEventListener('click', () => {
+          if (sortMode) return; // 排序模式下点卡片主体不打开会话（避免误触）
+          openSession(sid);
+        });
+        const favBtn = el('button', 'favbtn' + (isPinnedLocal ? ' on' : ''), isPinnedLocal ? '★' : '☆');
+        favBtn.type = 'button';
+        favBtn.title = isPinnedLocal ? '取消置顶（手机本地）' : '置顶（手机本地）';
+        favBtn.setAttribute('aria-label', isPinnedLocal ? '取消置顶（手机本地）' : '置顶（手机本地）');
+        favBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          favs = togglePin(favs, sid);
+          saveFavs(favs);
+          renderList();
+        });
+        if (sortMode) {
+          const pinnedHere = pinnedSet.has(sid);
+          const canUp = idx > 0 && pinnedSet.has(String(sec.sessions[idx - 1].id)) === pinnedHere;
+          const canDown = idx < sec.sessions.length - 1 && pinnedSet.has(String(sec.sessions[idx + 1].id)) === pinnedHere;
+          const applyMove = (dir) => {
+            const next = moveSessionInPartition(orderIds, pinnedSet, sid, dir);
+            if (!next) return;
+            orders = { ...orders, [sec.key]: next };
+            saveSessionOrders(orders);
+            renderList();
+          };
+          const upBtn = el('button', 'movebtn', '↑');
+          upBtn.type = 'button';
+          upBtn.disabled = !canUp;
+          upBtn.title = '上移';
+          upBtn.setAttribute('aria-label', '上移');
+          upBtn.addEventListener('click', (ev) => { ev.stopPropagation(); applyMove('up'); });
+          const downBtn = el('button', 'movebtn', '↓');
+          downBtn.type = 'button';
+          downBtn.disabled = !canDown;
+          downBtn.title = '下移';
+          downBtn.setAttribute('aria-label', '下移');
+          downBtn.addEventListener('click', (ev) => { ev.stopPropagation(); applyMove('down'); });
+          card.append(mainBtn, upBtn, downBtn, favBtn);
+        } else {
+          card.append(mainBtn, favBtn);
+        }
+        groupEl.append(card);
+      }
+      wrap.append(groupEl);
     }
   }
+
+  sortToggleBtn.addEventListener('click', () => {
+    sortMode = !sortMode;
+    sortToggleBtn.classList.toggle('on', sortMode);
+    sortToggleBtn.textContent = sortMode ? '✓ 完成' : '⇅ 排序';
+    renderList();
+  });
+  resetBtn.addEventListener('click', () => {
+    if (!window.confirm('恢复与 DSH 相同的默认排序？会清除手机本地排序和手机本地置顶（不影响电脑端的 DSH 置顶/归档）。')) return;
+    favs = [];
+    orders = {};
+    saveFavs([]);
+    clearSessionOrders();
+    sortMode = false;
+    sortToggleBtn.classList.remove('on');
+    sortToggleBtn.textContent = '⇅ 排序';
+    renderList();
+    toast('已恢复与 DSH 相同的默认排序');
+  });
 
   refresh();
   timer = setInterval(refresh, 8000);
@@ -967,6 +1105,7 @@ function mountChat(id) {
     stopBtn.disabled = true;
     try {
       await api('/api/sessions/' + encodeURIComponent(id) + '/stop', { method: 'POST', body: '{}' });
+      clearStream();
       toast('已请求停止');
       refresh();
     } catch (e) {
@@ -1198,6 +1337,134 @@ function mountChat(id) {
   let flushing = false;
   let subBase = '';              // 会话副标题（缓存信息拼在后面）
   let liveState = null;          // 轻量实时进度（s.live）
+  // 0.13.0 Phase F：逐 token 文本流状态与流式气泡（只显示 assistant text-delta，不显示 reasoning）
+  // 0.13.1：deepseek-flash 吐字很快（一两百字常在 0.4~1s 内到齐），直接渲染看起来像「一整段」；
+  //   ｜ 这里做客户端打字机节流：收到的文本先入缓冲，按可读速度逐字显示；最终消息到达后
+  //   ｜ 先隐藏重复的正式气泡，等流式显示追上再交棒给正式 Markdown 消息。
+  let streamState = createStreamState();
+  let streamBubbleEl = null;
+  let streamRevealTimer = null;
+  let streamShownCount = 0;
+  let streamFinalSeen = false;
+  let streamBaseSeq = null;
+
+  function stopRevealTimer() {
+    if (streamRevealTimer) { try { clearInterval(streamRevealTimer); } catch { /* ignore */ } streamRevealTimer = null; }
+  }
+  function clearStream() {
+    stopRevealTimer();
+    streamState = createStreamState();
+    streamShownCount = 0;
+    streamFinalSeen = false;
+    streamBaseSeq = null;
+    if (streamBubbleEl) { try { streamBubbleEl.remove(); } catch { /* ignore */ } streamBubbleEl = null; }
+    const stale = body.querySelector('#stream-bubble');
+    if (stale) stale.remove();
+  }
+  function streamChars() {
+    try { return Array.from(String(streamState.text || '')); } catch { return []; }
+  }
+  // 0.13.1：新流开始时记下当前最大 seq；显示期间，seq 更大的新 assistant 消息先不画（否则和流式气泡重复）
+  function isStreamHiddenMessage(m) {
+    if (!streamState.text || streamBaseSeq === null || !m || m.role !== 'assistant') return false;
+    const n = Number(m.seq);
+    return Number.isFinite(n) && n > streamBaseSeq;
+  }
+  function ensureStreamBubble() {
+    if (!streamState.text) {
+      if (streamBubbleEl) { try { streamBubbleEl.remove(); } catch { /* ignore */ } streamBubbleEl = null; }
+      return null;
+    }
+    let row = streamBubbleEl && streamBubbleEl.isConnected ? streamBubbleEl : body.querySelector('#stream-bubble');
+    if (!row) {
+      row = el('div', 'msg assistant streaming');
+      row.id = 'stream-bubble';
+      const bubble = el('div', 'bubble');
+      bubble.append(el('span', 'tag', '助手 · 流式中'));
+      const textEl = document.createElement('div');
+      textEl.className = 'stream-text';
+      bubble.append(textEl);
+      row.append(bubble);
+    }
+    const textEl = row.querySelector('.stream-text');
+    if (textEl) {
+      const chars = streamChars();
+      const shown = chars.slice(0, Math.max(0, Math.min(chars.length, streamShownCount))).join('');
+      textEl.textContent = shown;
+    }
+    if (row.parentNode !== body) body.append(row);
+    streamBubbleEl = row;
+    return row;
+  }
+  function finishStreamAfterReveal() {
+    stopRevealTimer();
+    const had = Boolean(streamState.text);
+    clearStream();
+    if (!had) return;
+    try {
+      renderMessages(body, sortedMsgs(), hasMore, pendingEcho);
+      updateSub();
+      if (!userScrolledUp || forceBottom) body.scrollTop = body.scrollHeight;
+      toBottomBtn.hidden = (body.scrollHeight - body.scrollTop - body.clientHeight) <= 200;
+    } catch { /* ignore */ }
+    // 最终消息可能还在路上（广播先到）；补一次刷新让正式消息接替
+    if (!loading) scheduleRefresh();
+  }
+  function requestStreamFinish() {
+    if (!streamState.text) { clearStream(); return; }
+    streamFinalSeen = true;
+    const total = streamChars().length;
+    if (streamShownCount >= total) { finishStreamAfterReveal(); return; }
+    ensureRevealTimer();
+  }
+  function stepReveal() {
+    if (!streamState.text) { clearStream(); return; }
+    const total = streamChars().length;
+    if (streamShownCount >= total) {
+      stopRevealTimer();
+      if (streamFinalSeen) finishStreamAfterReveal();
+      return;
+    }
+    const atBottom = (body.scrollHeight - body.scrollTop - body.clientHeight) <= 160;
+    const remaining = total - streamShownCount;
+    // 每 26ms 至少 2 字（约 77 字/秒）；长文本按 remaining/150 加速，最多约 3.9 秒把积压放完
+    streamShownCount = Math.min(total, streamShownCount + streamRevealStep(remaining));
+    ensureStreamBubble();
+    if (atBottom && (!userScrolledUp || forceBottom)) {
+      body.scrollTop = body.scrollHeight;
+      forceBottom = false;
+    }
+    toBottomBtn.hidden = (body.scrollHeight - body.scrollTop - body.clientHeight) <= 200;
+    if (streamShownCount >= total) {
+      stopRevealTimer();
+      if (streamFinalSeen) finishStreamAfterReveal();
+    }
+  }
+  function ensureRevealTimer() {
+    if (streamRevealTimer) return;
+    streamRevealTimer = setInterval(stepReveal, 26);
+  }
+  function handleStreamPayload(d) {
+    if (!d || typeof d !== 'object') return;
+    if (String(d.sessionId ?? '') !== String(id)) return;
+    if (d.kind !== 'text') return;
+    if (typeof d.text !== 'string' || !d.text.length) return;
+    const atBottom = (body.scrollHeight - body.scrollTop - body.clientHeight) <= 160;
+    if (streamBaseSeq === null) {
+      let maxSeq = 0;
+      try { for (const k of msgMap.keys()) { const n = Number(k); if (Number.isFinite(n) && n > maxSeq) maxSeq = n; } } catch { /* ignore */ }
+      streamBaseSeq = maxSeq;
+    }
+    streamState = applyStreamDelta(streamState, d);
+    streamFinalSeen = false;
+    ensureStreamBubble();
+    ensureRevealTimer();
+    if (atBottom && (!userScrolledUp || forceBottom)) {
+      body.scrollTop = body.scrollHeight;
+      forceBottom = false;
+    }
+    toBottomBtn.hidden = (body.scrollHeight - body.scrollTop - body.clientHeight) <= 200;
+  }
 
   function persistOutbox() {
     try { saveOutbox(window.localStorage, id, outbox); } catch { /* ignore */ }
@@ -1435,6 +1702,7 @@ function mountChat(id) {
         row.append(ub);
         frag.append(row);
       } else if (m.role === 'assistant') {
+        if (isStreamHiddenMessage(m)) { i += 1; continue; }
         const row = el('div', 'msg assistant');
         const b = el('div', 'bubble');
         b.append(el('span', 'tag', m.interrupted ? '助手 · 被中断' : '助手'));
@@ -1462,6 +1730,11 @@ function mountChat(id) {
       frag.append(row);
     }
     container.replaceChildren(frag);
+    // 重建消息列表后把仍在流式的气泡重新挂到最底部（只重挂/改文本，不重绘整列表）
+    if (container === body) {
+      if (streamBubbleEl && streamBubbleEl.parentNode !== body) streamBubbleEl = null;
+      ensureStreamBubble();
+    }
     if (firstRender || !userScrolledUp || forceBottom) {
       body.scrollTop = body.scrollHeight;
       forceBottom = false;
@@ -1749,6 +2022,7 @@ function mountChat(id) {
   }
   function clearLocalCache() {
     clearAttachmentCache();
+    clearStream();
     msgMap.clear();
     pendingEcho = outbox.map((x) => ({
       text: x.echoText || (String(x.text || '') + (x.imageSrc ? (x.text ? '\n[图片]' : '[图片]') : '')),
@@ -1792,6 +2066,8 @@ function mountChat(id) {
         oldestSeq = s.oldestSeq != null ? Number(s.oldestSeq) : oldestSeq;
         hasMore = Boolean(s.hasMore);
       }
+      // 0.13.0：最终 assistant 消息已落盘（或会话已不运行）→ 清掉流式气泡，让最终消息（Markdown 渲染）接替，不重复显示
+      if (added.some((m) => m && m.role === 'assistant') || (!runningNow && streamState.text)) requestStreamFinish();
       renderMessages(body, sortedMsgs(), hasMore, pendingEcho);
       updateSub();
       loadError = null;
@@ -1840,7 +2116,12 @@ function mountChat(id) {
   }
   // SSE：服务端把 session/event 与待办变化推成「刷新」信号；断了自动重连，轮询兜底
   function handleSseChangePayload(d) {
-    if (!d || !d.sessionId || d.sessionId === id || d.type === 'pending') scheduleRefresh();
+    if (!d) return;
+    // 当前会话的最终消息/一轮结束 → 进入「等流式显示追上再交棒」；detail 只刷新，不打断流式
+    if (d.sessionId && d.sessionId === id && (d.type === 'assistant/message' || d.type === 'turn/end')) {
+      requestStreamFinish();
+    }
+    if (!d.sessionId || d.sessionId === id || d.type === 'pending') scheduleRefresh();
   }
   if (getE2eRaw()) {
     // E2EE：EventSource 无法加 x-shore-e2e 头 → fetch + ReadableStream 读 SSE，data 是 { e2e: 'v1:...' }
@@ -1885,7 +2166,7 @@ function mountChat(id) {
         return;
       }
       if (res.status === 401) {
-        app.replaceChildren(el('div', 'empty', '登录已失效，请用电脑端生成的新配对链接重新打开。'));
+        app.replaceChildren(el('div', 'empty', '登录已失效，请用助手给的新链接重新打开。'));
         return;
       }
       if (!res.ok || !res.body) {
@@ -1917,8 +2198,8 @@ function mountChat(id) {
               break;
             }
             let d = null;
-            if (cls.kind !== 'decrypt') {
-              // 0.10.0 P1-1：E2EE 模式下 change 帧必须是 {e2e:'v1:...'} 信封；不明文兼容
+            if (cls.kind !== 'decrypt' && cls.kind !== 'decrypt_stream') {
+              // 0.10.0 P1-1：E2EE 模式下 change/stream 帧必须是 {e2e:'v1:...'} 信封；不明文兼容
               notifyE2eDowngrade();
               continue;
             }
@@ -1932,7 +2213,8 @@ function mountChat(id) {
               }
               continue;
             }
-            if (evt.event === 'change' || evt.event === 'message' || !evt.event) handleSseChangePayload(d);
+            if (cls.kind === 'decrypt_stream' || evt.event === 'stream') handleStreamPayload(d);
+            else if (evt.event === 'change' || evt.event === 'message' || !evt.event) handleSseChangePayload(d);
           }
           if (serverClosed) break;
         }
@@ -1953,6 +2235,12 @@ function mountChat(id) {
         try { d = JSON.parse(ev.data); } catch { /* ignore */ }
         handleSseChangePayload(d);
       });
+      // 0.13.0 Phase F：逐 token 文本流帧（明文 EventSource 模式）
+      sse.addEventListener('stream', (ev) => {
+        let d = null;
+        try { d = JSON.parse(ev.data); } catch { return; }
+        handleStreamPayload(d);
+      });
       sse.addEventListener('error', () => { pollDelay = 3000; });
     } catch { sse = null; }
   }
@@ -1963,7 +2251,7 @@ function mountChat(id) {
   pollTick();
 }
 
-// ───────────────────────── 工作区文件（只读） ─────────────────────────
+// ───────────────────────── 工作区文件（浏览/下载 + full 权限上传） ─────────────────────────
 
 function mountFiles() {
   stopTimer();
@@ -1976,8 +2264,9 @@ function mountFiles() {
   back.type = 'button';
   back.addEventListener('click', () => { location.hash = '#/'; });
   const titleWrap = el('div', 'head-main');
-  titleWrap.append(el('h1', null, '文件 · 只读'));
-  titleWrap.append(el('div', 'sub', '只读：可浏览/下载，不能改/传'));
+  titleWrap.append(el('h1', null, '文件'));
+  const subEl = el('div', 'sub', '可浏览/下载；上传/重命名/删除需 full 权限');
+  titleWrap.append(subEl);
   head.append(back, titleWrap);
 
   const body = el('div', 'files-body');
@@ -1986,17 +2275,25 @@ function mountFiles() {
   const upBtn = el('button', 'iconbtn', '↑ 上级');
   upBtn.type = 'button';
   upBtn.disabled = true;
+  const uploadBtn = el('button', 'iconbtn', '⬆ 上传文件');
+  uploadBtn.type = 'button';
+  uploadBtn.hidden = true;
+  uploadBtn.title = '上传文件到当前目录（需要 full 权限；≤256KB 直传，更大分片上传，默认上限 64MB）';
+  const uploadInput = document.createElement('input');
+  uploadInput.type = 'file';
+  uploadInput.style.display = 'none';
   const pathEl = el('div', 'files-path', '');
   const statusEl = el('div', 'files-status', '');
   statusEl.hidden = true;
   const listWrap = el('div', 'files-list');
-  bar.append(rootWrap, upBtn);
-  body.append(bar, pathEl, statusEl, listWrap);
+  bar.append(rootWrap, upBtn, uploadBtn);
+  body.append(bar, pathEl, statusEl, listWrap, uploadInput);
   page.append(head, body);
   app.replaceChildren(page);
 
-  const state = { roots: [], rootId: '', path: '' };
+  const state = { roots: [], rootId: '', path: '', canUpload: false };
   let loading = false;
+  let uploading = false;
 
   function setStatus(text, isErr) {
     statusEl.className = 'files-status' + (isErr ? ' err' : '');
@@ -2022,22 +2319,75 @@ function mountFiles() {
       return;
     }
     for (const ent of entries) {
-      const row = el('button', 'files-item');
-      row.type = 'button';
+      const row = el('div', 'files-item');
+      const main = el('button', 'files-main');
+      main.type = 'button';
       const icon = el('span', 'files-ico', ent.type === 'dir' ? '📁' : '📄');
       const name = el('span', 'files-name', ent.name);
       const meta = el('span', 'files-meta', ent.type === 'dir' ? '' : formatSize(ent.size));
-      row.append(icon, name, meta);
+      main.append(icon, name, meta);
       if (ent.type === 'dir') {
-        row.addEventListener('click', () => {
+        main.addEventListener('click', () => {
           state.path = joinRelPath(state.path, ent.name);
           renderPath();
           loadList();
         });
       } else {
-        row.addEventListener('click', () => { downloadFile(ent.name); });
+        main.addEventListener('click', () => { downloadFile(ent.name, ent.size); });
+      }
+      row.append(main);
+      if (state.canUpload) {
+        const actions = el('div', 'files-actions');
+        const renameBtn = el('button', 'files-act', '✎');
+        renameBtn.type = 'button';
+        renameBtn.title = '重命名';
+        renameBtn.setAttribute('aria-label', '重命名 ' + ent.name);
+        renameBtn.addEventListener('click', (ev) => { ev.stopPropagation(); renameEntry(ent); });
+        const delBtn = el('button', 'files-act', '🗑');
+        delBtn.type = 'button';
+        delBtn.title = '删除';
+        delBtn.setAttribute('aria-label', '删除 ' + ent.name);
+        delBtn.addEventListener('click', (ev) => { ev.stopPropagation(); deleteEntry(ent); });
+        actions.append(renameBtn, delBtn);
+        row.append(actions);
       }
       listWrap.append(row);
+    }
+  }
+  async function renameEntry(ent) {
+    const input = window.prompt('重命名', ent.name);
+    if (input === null) return;
+    const newName = String(input).trim();
+    if (!newName) return;
+    if (newName === ent.name) return;
+    const rel = joinRelPath(state.path, ent.name);
+    try {
+      await api('/api/files/rename', {
+        method: 'POST',
+        body: JSON.stringify({ root: state.rootId, path: rel, newName }),
+      });
+      toast('已重命名');
+      loadList();
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setStatus('重命名失败：' + msg, true);
+      toast('重命名失败：' + msg);
+    }
+  }
+  async function deleteEntry(ent) {
+    if (!window.confirm('删除「' + ent.name + '」？此操作不可撤销。')) return;
+    const rel = joinRelPath(state.path, ent.name);
+    try {
+      await api('/api/files/delete', {
+        method: 'POST',
+        body: JSON.stringify({ root: state.rootId, path: rel }),
+      });
+      toast('已删除');
+      loadList();
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setStatus('删除失败：' + msg, true);
+      toast('删除失败：' + msg);
     }
   }
   async function loadList() {
@@ -2055,8 +2405,59 @@ function mountFiles() {
       loading = false;
     }
   }
-  async function downloadFile(name) {
+  function saveBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1500);
+  }
+  async function downloadFileChunked(name, rel, total) {
+    const parts = [];
+    let mime = '';
+    let filename = name;
+    let received = 0;
+    let expectedTotal = total;
+    setStatus('下载中：' + name + '（已下 ' + formatMb(0) + '/' + formatMb(expectedTotal) + ' MB）', false);
+    try {
+      for (;;) {
+        const r = await api('/api/files/read-slice?root=' + encodeURIComponent(state.rootId) + '&path=' + encodeURIComponent(rel) + '&offset=' + received + '&limit=' + DOWNLOAD_CHUNK_BYTES, { timeoutMs: 60000 });
+        if (!mime && r.mime) mime = r.mime;
+        if (r.name) filename = r.name;
+        const serverSize = Number(r.size);
+        if (Number.isFinite(serverSize) && serverSize >= 0) expectedTotal = serverSize;
+        const bin = atob(String(r.base64 || ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const got = bytes.length;
+        if (got > 0) parts.push(bytes);
+        received += got;
+        setStatus('下载中：' + name + '（已下 ' + formatMb(received) + '/' + formatMb(expectedTotal) + ' MB）', false);
+        if (r.done === true || received >= expectedTotal) break;
+        if (got === 0 || !(Number(r.length) > 0)) throw new Error('分片读取异常：返回空片但未完成');
+      }
+      if (received !== expectedTotal) throw new Error('下载不完整（' + formatMb(received) + '/' + formatMb(expectedTotal) + ' MB）');
+      const blob = new Blob(parts, { type: mime || 'application/octet-stream' });
+      saveBlobDownload(blob, filename);
+      setStatus('', false);
+      toast('已开始下载：' + filename);
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setStatus('下载失败：' + msg, true);
+      toast('下载失败：' + msg);
+    }
+  }
+  async function downloadFile(name, size) {
     const rel = joinRelPath(state.path, name);
+    const total = Number(size);
+    if (Number.isFinite(total) && total > UPLOAD_MAX_BYTES) {
+      await downloadFileChunked(name, rel, total);
+      return;
+    }
     setStatus('下载中：' + name, false);
     try {
       const r = await api('/api/files/read?root=' + encodeURIComponent(state.rootId) + '&path=' + encodeURIComponent(rel), { timeoutMs: 30000 });
@@ -2064,15 +2465,7 @@ function mountFiles() {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
       const blob = new Blob([bytes], { type: r.mime || 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = r.name || name;
-      a.rel = 'noopener';
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1500);
+      saveBlobDownload(blob, r.name || name);
       setStatus('', false);
       toast('已开始下载：' + (r.name || name));
     } catch (e) {
@@ -2081,12 +2474,236 @@ function mountFiles() {
     }
   }
 
+  function readBlobBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('读取文件失败'));
+      fr.onload = () => {
+        const raw = String(fr.result || '');
+        const comma = raw.indexOf(',');
+        resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+      };
+      fr.readAsDataURL(blob);
+    });
+  }
+  function setUploading(on) {
+    uploading = on;
+    uploadBtn.disabled = on || !state.canUpload;
+    uploadBtn.textContent = on ? '上传中…' : '⬆ 上传文件';
+  }
+  function applyPermission() {
+    uploadBtn.hidden = !state.canUpload;
+    uploadBtn.disabled = uploading || !state.canUpload;
+    subEl.textContent = state.canUpload
+      ? '可浏览/下载/上传/重命名/删除；≤256KB 直传，更大分片上传（默认上限 64MB）'
+      : '可浏览/下载；上传/重命名/删除需 full 权限';
+  }
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  // 0.13.4 Phase H3：≤4MB 直传失败且可重试（网络/超时/5xx）时自动重试 1 次（等待 800ms）；
+  // 409 冲突不在此重试（交给上层覆盖确认逻辑）。
+  async function handleUploadFile(f, rootId, dirPath, overwrite = false) {
+    const pathRel = uploadRelPath(dirPath, f.name);
+    const body = JSON.stringify({ root: rootId, path: pathRel, dataBase64: await readBlobBase64(f), overwrite: overwrite === true });
+    try {
+      return await api('/api/files/upload', { method: 'POST', timeoutMs: 120000, body });
+    } catch (e) {
+      if (!(e && e.retryable === true)) throw e;
+      setStatus('上传中…网络中断，稍后重试（第 1 次）', false);
+      await sleep(800);
+      return api('/api/files/upload', { method: 'POST', timeoutMs: 120000, body });
+    }
+  }
+  function formatMb(n) {
+    return (Number(n) / (1024 * 1024)).toFixed(1);
+  }
+  // 0.13.5 Phase H4：单次分片发送（不含状态核对/重试）。由 runAdaptiveChunkedUpload 循环统一处理。
+  async function uploadChunkOnce(uploadId, index, dataBase64) {
+    const r = await api('/api/files/upload/chunk', {
+      method: 'POST',
+      timeoutMs: 60000,
+      body: JSON.stringify({ uploadId, index, dataBase64 }),
+    });
+    return { ok: true, nextIndex: Number(r?.nextIndex), received: Number(r?.received) };
+  }
+  // 0.13.5 Phase H4：查上传会话状态（校准偏移/序号，timeoutMs 15000）。
+  async function fetchUploadStatus(uploadId) {
+    return api('/api/files/upload/status', {
+      method: 'POST',
+      timeoutMs: 15000,
+      body: JSON.stringify({ uploadId }),
+    });
+  }
+  // 0.13.5 发布前审计 P1-5：核心循环已抽到 public/ui-logic.js 的 runAdaptiveChunkedUpload（可注入依赖、Node 单测真跑）；
+  // 这里仅保留 FileReader / api / abort / 进度文案 / finish 等薄封装：
+  // - 起始 64KB（UPLOAD_CLIENT_CHUNK_BYTES），失败自动减半到 16KB（UPLOAD_CLIENT_CHUNK_MIN），
+  //   连续成功 3 片后翻倍，最高 min(服务端 chunkSize, 256KB)（UPLOAD_CLIENT_CHUNK_MAX）；
+  // - 每片独立重试预算最多 6 次，退避 500 * attempt ms；chunk timeoutMs 仍 60000；
+  // - 失败后查 POST /api/files/upload/status（timeoutMs 15000）的规则见 ui-logic 注释；
+  // - 不自己调 abort 的契约：任何失败（含 finish）在外层 catch 统一 abort。
+  async function handleChunkedUploadOnce(f, rootId, dirPath, overwrite) {
+    const pathRel = uploadRelPath(dirPath, f.name);
+    const start = await api('/api/files/upload/start', {
+      method: 'POST',
+      timeoutMs: 30000,
+      body: JSON.stringify({ root: rootId, path: pathRel, size: f.size, overwrite: overwrite === true }),
+    });
+    const uploadId = String(start?.uploadId || '');
+    if (!uploadId) throw new Error('服务端未返回 uploadId');
+    const serverChunk = Number(start?.chunkSize) > 0 ? Number(start.chunkSize) : UPLOAD_CHUNK_SIZE;
+    const maxChunk = Math.min(serverChunk, UPLOAD_CLIENT_CHUNK_MAX);
+    let offset = 0;
+    let lastChunkBytes = Math.min(maxChunk, UPLOAD_CLIENT_CHUNK_BYTES);
+    const progressText = () => '已传 ' + formatMb(Math.min(f.size, offset)) + '/' + formatMb(f.size) + ' MB';
+    try {
+      await runAdaptiveChunkedUpload({
+        size: f.size,
+        uploadId,
+        initialChunkBytes: Math.min(maxChunk, UPLOAD_CLIENT_CHUNK_BYTES),
+        minChunkBytes: UPLOAD_CLIENT_CHUNK_MIN,
+        maxChunkBytes: maxChunk,
+        sliceBase64: (off, len) => readBlobBase64(f.slice(off, off + len)),
+        sendChunk: (index, dataBase64) => uploadChunkOnce(uploadId, index, dataBase64),
+        fetchStatus: () => fetchUploadStatus(uploadId),
+        onProgress: (p) => {
+          offset = Number(p?.offset) || 0;
+          if (Number(p?.chunkBytes) > 0) lastChunkBytes = Number(p.chunkBytes);
+          if (p?.retrying) {
+            setStatus('上传中…网络较慢，改用 ' + Math.round(Number(p.chunkBytes) / 1024) + 'KB 分片重试（第 ' + p.attempt + ' 次，已传 ' + formatMb(Math.min(f.size, offset)) + ' MB）', false);
+          } else {
+            setStatus('上传中…（已传 ' + formatMb(Math.min(f.size, offset)) + '/' + formatMb(f.size) + ' MB，分片 ' + Math.round(Number(p?.chunkBytes || lastChunkBytes) / 1024) + 'KB）', false);
+          }
+        },
+        sleep,
+      });
+      return await api('/api/files/upload/finish', {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: JSON.stringify({ uploadId }),
+      });
+    } catch (e) {
+      try {
+        await api('/api/files/upload/abort', { method: 'POST', body: JSON.stringify({ uploadId }) });
+      } catch { /* ignore */ }
+      const baseMsg = e && e.message ? e.message : String(e);
+      const status = Number(e?.status) || 0;
+      const explicit = e?.code === 'upload_not_found' || e?.code === 'file_exists' || e?.code === 'cancelled' || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+      const slowNet = !explicit && (e?.retryable === true || status >= 500 || status === 0);
+      const err = new Error(baseMsg + '（' + progressText() + '；分片 ' + Math.round(lastChunkBytes / 1024) + 'KB' + (slowNet ? '；网络较慢，可换 Wi‑Fi/Tailscale 直连后重试' : '') + '）');
+      err.code = e?.code;
+      err.status = e?.status;
+      err.retryable = e?.retryable === true;
+      err.slowNet = slowNet;
+      throw err;
+    }
+  }
+  async function uploadChunkedWithConflict(f, rootId, dirPath) {
+    try {
+      return await handleChunkedUploadOnce(f, rootId, dirPath, false);
+    } catch (e) {
+      // 只把 file_exists 当覆盖确认；分片序号冲突 409 upload_index 不是文件冲突
+      if (!(e && (e.code === 'file_exists' || (e.status === 409 && e.code !== 'upload_index')))) throw e;
+      if (!window.confirm('文件已存在，是否覆盖？')) {
+        const err = new Error('cancelled');
+        err.code = 'cancelled';
+        throw err;
+      }
+      return handleChunkedUploadOnce(f, rootId, dirPath, true);
+    }
+  }
+  async function uploadSelectedFile(f) {
+    if (!f || uploading) return;
+    const nameCheck = validateUploadName(f.name);
+    if (!nameCheck.ok) {
+      toast('文件名不合法：' + nameCheck.reason);
+      try { uploadInput.value = ''; } catch { /* ignore */ }
+      return;
+    }
+    if (f.size <= UPLOAD_DIRECT_MAX_BYTES) {
+      const sizeCheck = checkUploadSize(f.size, UPLOAD_DIRECT_MAX_BYTES);
+      if (!sizeCheck.ok) {
+        toast(sizeCheck.reason);
+        try { uploadInput.value = ''; } catch { /* ignore */ }
+        return;
+      }
+    } else {
+      const largeCheck = checkLargeUploadSize(f.size, UPLOAD_MAX_LARGE_BYTES);
+      if (!largeCheck.ok) {
+        toast('文件太大（分片上传上限 64MB）');
+        try { uploadInput.value = ''; } catch { /* ignore */ }
+        return;
+      }
+    }
+    if (!state.canUpload) {
+      toast('上传文件需要 full 权限');
+      try { uploadInput.value = ''; } catch { /* ignore */ }
+      return;
+    }
+    const rootId = state.rootId;
+    const dirPath = state.path;
+    setUploading(true);
+    setStatus('上传中…', false);
+    try {
+      let r;
+      if (f.size > UPLOAD_DIRECT_MAX_BYTES) {
+        try {
+          r = await uploadChunkedWithConflict(f, rootId, dirPath);
+        } catch (e) {
+          if (e && e.code === 'cancelled') { setStatus('已取消上传（文件已存在）', false); return; }
+          throw e;
+        }
+      } else {
+        try {
+          r = await handleUploadFile(f, rootId, dirPath, false);
+        } catch (e) {
+          if (e && (e.status === 409 || e.code === 'file_exists')) {
+            const yes = window.confirm('文件已存在，是否覆盖？');
+            if (!yes) { setStatus('已取消上传（文件已存在）', false); return; }
+            r = await handleUploadFile(f, rootId, dirPath, true);
+          } else {
+            throw e;
+          }
+        }
+      }
+      setStatus('', false);
+      toast('已上传：' + (r?.name || f.name));
+      loadList();
+    } catch (e) {
+      let msg = e && e.message ? e.message : String(e);
+      const status = Number(e?.status) || 0;
+      const explicit = e?.code === 'upload_not_found' || e?.code === 'file_exists' || e?.code === 'cancelled' || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+      if (!explicit && (e?.retryable === true || status >= 500 || status === 0) && !msg.includes('网络较慢，可换 Wi‑Fi/Tailscale 直连后重试')) {
+        msg += '（网络较慢，可换 Wi‑Fi/Tailscale 直连后重试）';
+      }
+      setStatus('上传失败：' + msg, true);
+      toast('上传失败：' + msg);
+    } finally {
+      setUploading(false);
+      try { uploadInput.value = ''; } catch { /* ignore */ }
+    }
+  }
+  uploadBtn.addEventListener('click', () => {
+    if (uploading || !state.canUpload) return;
+    uploadInput.click();
+  });
+  uploadInput.addEventListener('change', () => {
+    const f = uploadInput.files && uploadInput.files[0];
+    if (!f) { try { uploadInput.value = ''; } catch { /* ignore */ } return; }
+    uploadSelectedFile(f);
+  });
+
   async function init() {
     setStatus('读取中…', false);
     try {
       const r = await api('/api/files/roots');
       const roots = Array.isArray(r.roots) ? r.roots : [];
       state.roots = roots;
+      try {
+        const me = await api('/api/me');
+        state.canUpload = me?.device?.permission === 'full';
+      } catch { state.canUpload = false; }
+      applyPermission();
       if (!roots.length) {
         rootWrap.replaceChildren();
         listWrap.replaceChildren(el('div', 'empty', '未配置 workspaceRoots'));
@@ -2134,9 +2751,142 @@ function mountFiles() {
   init();
 }
 
+function mountHosts() {
+  stopTimer();
+  stopSse();
+  sessionLoadToken += 1;
+  document.title = '主机 · 随身岸';
+  // 从别的站点切换过来时 hash 带 ?h=<base64url>：合并进本地主机列表，然后清掉参数（不重复处理）
+  try {
+    const hash = location.hash || '';
+    const qi = hash.indexOf('?');
+    if (qi >= 0) {
+      const params = new URLSearchParams(hash.slice(qi + 1));
+      const h = params.get('h');
+      if (h) {
+        const dec = decodeHostsForTransfer(h);
+        if (dec.ok) {
+          let hosts = readHosts();
+          for (const item of dec.hosts) {
+            const r = addHost(hosts, item.name, item.url);
+            if (r.ok) hosts = r.hosts;
+          }
+          saveHosts(hosts);
+        }
+      }
+      try { history.replaceState(null, '', '#/hosts'); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+
+  const page = el('div', 'page');
+  const head = el('div', 'page-head');
+  const back = el('button', 'iconbtn', '‹ 返回');
+  back.type = 'button';
+  back.addEventListener('click', () => { location.hash = '#/'; });
+  const titleWrap = el('div', 'head-main');
+  titleWrap.append(el('h1', null, '主机'));
+  titleWrap.append(el('div', 'sub', '多台 DSH 各自配对；切换只打开地址，不迁移 cookie/E2EE/本地置顶与排序'));
+  head.append(back, titleWrap);
+
+  const body = el('div', 'hosts-body');
+  const cur = currentHostBase();
+  const hostsNow = readHosts();
+  const curSaved = hostsNow.find((h) => h.url === cur);
+
+  const curCard = el('div', 'hosts-card');
+  const curRow = el('div', 'hosts-row');
+  const curMain = el('div', 'hosts-main');
+  const curName = el('div', 'hosts-name');
+  curName.append(el('span', null, curSaved ? curSaved.name : '当前主机'));
+  curName.append(document.createTextNode(' '));
+  curName.append(el('span', 'hosts-badge', '当前'));
+  curMain.append(curName, el('div', 'hosts-url', cur));
+  curRow.append(curMain);
+  curCard.append(curRow);
+  body.append(curCard);
+
+  body.append(el('div', 'hosts-section-title', '已保存的主机'));
+  const listWrap = el('div', 'hosts-list');
+  body.append(listWrap);
+
+  function switchTo(target, allHosts) {
+    if (!target || !target.url || target.url === cur) return;
+    const transfer = normalizeHosts([{ name: '当前主机', url: cur }, ...allHosts]);
+    const enc = encodeHostsForTransfer(transfer);
+    location.href = target.url + '/#/hosts?h=' + enc;
+  }
+
+  function renderHosts() {
+    const list = readHosts();
+    listWrap.replaceChildren();
+    if (!list.length) {
+      listWrap.append(el('div', 'empty', '还没有保存其他主机'));
+      return;
+    }
+    for (const h of list) {
+      const row = el('div', 'hosts-row');
+      const main = el('div', 'hosts-main');
+      main.append(el('div', 'hosts-name', h.name), el('div', 'hosts-url', h.url));
+      const actions = el('div', 'hosts-actions');
+      const isCur = h.url === cur;
+      const swBtn = el('button', 'hosts-btn', isCur ? '当前' : '切换');
+      swBtn.type = 'button';
+      swBtn.disabled = isCur;
+      if (!isCur) swBtn.addEventListener('click', () => { switchTo(h, list); });
+      const delBtn = el('button', 'hosts-btn danger', '删除');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => {
+        saveHosts(removeHost(readHosts(), h.url));
+        renderHosts();
+      });
+      actions.append(swBtn, delBtn);
+      row.append(main, actions);
+      listWrap.append(row);
+    }
+  }
+  renderHosts();
+
+  body.append(el('div', 'hosts-section-title', '添加主机'));
+  const form = el('div', 'hosts-form');
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.className = 'hosts-input';
+  nameInput.placeholder = '名字（可选）';
+  nameInput.maxLength = 40;
+  nameInput.setAttribute('aria-label', '主机名字');
+  const urlInput = document.createElement('input');
+  urlInput.type = 'url';
+  urlInput.className = 'hosts-input';
+  urlInput.placeholder = 'https://host.example 或 http://100.x.x.x:8795';
+  urlInput.setAttribute('aria-label', '主机地址');
+  urlInput.autocapitalize = 'off';
+  urlInput.autocorrect = 'off';
+  urlInput.spellcheck = false;
+  const addBtn = el('button', 'hosts-add', '添加主机');
+  addBtn.type = 'button';
+  addBtn.addEventListener('click', () => {
+    const r = addHost(readHosts(), nameInput.value, urlInput.value);
+    if (!r.ok) { toast(r.reason || '地址不合法'); return; }
+    saveHosts(r.hosts);
+    nameInput.value = '';
+    urlInput.value = '';
+    renderHosts();
+    toast('已添加主机');
+  });
+  form.append(nameInput, urlInput, addBtn);
+  body.append(form);
+
+  page.append(head, body);
+  app.replaceChildren(page);
+}
+
 function route() {
   try { closeLightbox(); } catch { /* ignore */ }
   const hash = location.hash || '';
+  if (hash === '#/hosts' || hash.startsWith('#/hosts?')) {
+    mountHosts();
+    return;
+  }
   if (hash === '#/files' || hash.startsWith('#/files?')) {
     mountFiles();
     return;

@@ -236,6 +236,27 @@ export function createPushService({
     return subs.map((s) => ({ id: s.id, endpoint: s.endpoint, createdAt: s.createdAt, ua: s.ua || '' }));
   }
 
+  // 0.13.5 发布前审计 P1-1：按设备统计订阅数（给 GET /api/push/key 按设备展示用）。
+  function countForDevice(deviceId) {
+    const id = String(deviceId ?? '');
+    if (!id) return 0;
+    return subs.filter((s) => String(s.deviceId || '') === id).length;
+  }
+
+  // 0.13.5 发布前审计 P1-1：删除某设备的全部 Web Push 订阅（设备吊销/登出/e2ee_off 时调用）。
+  function removeByDevice(deviceId) {
+    const id = String(deviceId ?? '');
+    if (!id) return 0;
+    const before = subs.length;
+    subs = subs.filter((s) => String(s.deviceId || '') !== id);
+    const removed = before - subs.length;
+    if (removed > 0) {
+      saveSubs();
+      log.info?.(`push 已清理设备 ${id} 的订阅 ${removed} 条`);
+    }
+    return removed;
+  }
+
   function validSubscription(sub) {
     if (!sub || typeof sub !== 'object') return { ok: false, error: '订阅格式不对（需要 subscription 对象）' };
     const ep = validatePushEndpoint(sub.endpoint, allowedHosts);
@@ -247,7 +268,16 @@ export function createPushService({
     return { ok: true, value: { endpoint: ep.endpoint, keys: { p256dh, auth } } };
   }
 
-  function subscribe(sub, meta = {}) {
+  // 兼容两种调用：
+  //   subscribe(deviceId, subscription, meta?)   ← 0.13.5 起 HTTP 路由用（记录归属设备）
+  //   subscribe(subscription, meta?)             ← 旧调用/旧测试（无 deviceId 时按旧记录处理）
+  function subscribe(subArg, maybeSubOrMeta = {}, maybeMeta = {}) {
+    let sub = subArg;
+    let meta = maybeSubOrMeta && typeof maybeSubOrMeta === 'object' ? maybeSubOrMeta : {};
+    if (typeof subArg === 'string') {
+      sub = maybeSubOrMeta;
+      meta = { ...(maybeMeta && typeof maybeMeta === 'object' ? maybeMeta : {}), deviceId: subArg };
+    }
     try { loadKey(); } catch (err) {
       if (err?.code === 'VAPID_CORRUPT') {
         return { ok: false, status: 503, error: 'vapid_corrupt', message: err.message };
@@ -258,7 +288,15 @@ export function createPushService({
     if (!checked.ok) return { ok: false, status: 400, error: checked.error };
     const clean = checked.value;
     const id = sha256(clean.endpoint).slice(0, 16);
-    const item = { id, endpoint: clean.endpoint, keys: clean.keys, createdAt: Date.now(), ua: String(meta.ua || '').slice(0, 80) };
+    const deviceId = String(meta.deviceId || '').slice(0, 80);
+    const item = {
+      id,
+      endpoint: clean.endpoint,
+      keys: clean.keys,
+      createdAt: Date.now(),
+      ua: String(meta.ua || '').slice(0, 80),
+      ...(deviceId ? { deviceId } : {}),
+    };
     const idx = subs.findIndex((s) => s.endpoint === clean.endpoint);
     if (idx >= 0) subs[idx] = item;
     else subs.push(item);
@@ -267,9 +305,36 @@ export function createPushService({
     return { ok: true, id, count: subs.length };
   }
 
-  function unsubscribe({ endpoint = '', id = '' } = {}) {
+  // 兼容两种调用：
+  //   unsubscribe(deviceId, { endpoint, id })   ← 0.13.5 起 HTTP 路由用（只删自己设备的订阅）
+  //   unsubscribe({ endpoint, id, deviceId? })  ← 旧调用/旧测试
+  // 归属规则（P1-1）：
+  //   - 有 deviceId 的订阅：只能被同一 deviceId 删除（按 endpoint 或 id 匹配）；
+  //   - 旧记录（无 deviceId）：仅在 endpoint 匹配时允许删除（兼容老用户退订）；不能按 id 删。
+  function unsubscribe(arg = {}, maybeOpts = null) {
+    let deviceId = '';
+    let opts = {};
+    if (typeof arg === 'string') {
+      deviceId = arg;
+      opts = maybeOpts || {};
+    } else {
+      opts = arg || {};
+      deviceId = String(opts.deviceId || '');
+    }
+    const endpoint = String(opts.endpoint || '');
+    const id = String(opts.id || '');
+    if (!endpoint && !id) return { ok: true, removed: 0, count: subs.length };
     const before = subs.length;
-    subs = subs.filter((s) => s.endpoint !== endpoint && s.id !== id);
+    subs = subs.filter((s) => {
+      const sDev = String(s.deviceId || '');
+      const matchEndpoint = Boolean(endpoint) && s.endpoint === endpoint;
+      const matchId = Boolean(id) && s.id === id;
+      if (!matchEndpoint && !matchId) return true;
+      if (!sDev) return !matchEndpoint; // 旧记录：只有 endpoint 匹配才删
+      if (!deviceId) return true; // 别人的/有归属的订阅不能无 deviceId 删除
+      if (sDev !== deviceId) return true; // 不能删别的设备的
+      return false; // 自己设备的匹配项 → 删除
+    });
     if (subs.length !== before) saveSubs();
     return { ok: true, removed: before - subs.length, count: subs.length };
   }
@@ -399,5 +464,9 @@ export function createPushService({
     };
   }
 
-  return { publicKey, hasSubscriptions, list, subscribe, unsubscribe, notify, _loadSubs: loadSubs };
+  return {
+    publicKey, hasSubscriptions, list, countForDevice, subscribe, unsubscribe,
+    removeByDevice, removeDeviceSubscriptions: removeByDevice,
+    notify, _loadSubs: loadSubs,
+  };
 }
